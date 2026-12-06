@@ -12,8 +12,8 @@ repy-aot kernels.repy --module kernels --output-dir build-kernels
 The output directory must be new. It contains the generated `kernels.py`
 and a CPython extension (`.so` or `.pyd`). Put the output directory on the
 import path to use the native module. If the binary is absent, Python imports
-the source normally; an incompatible or broken binary is an import error,
-not silently suppressed. Use `--python-only` to produce a fallback-only build.
+the source normally; a binary with a recognized extension suffix that fails to load is an import error;
+unrecognized ABI/platform suffixes are ignored by Python, which may load the fallback. Use `--python-only` to produce a fallback-only build.
 Do not import binaries built for another Python ABI or platform.
 
 Ordinary Python annotations remain ordinary by default. `--typed` explicitly
@@ -25,7 +25,9 @@ Safety checks are enabled in our default directives; trusted source can
 override them. Cython builds and source are trusted build inputs, not a sandbox.
 Never build untrusted code with this command.
 
-Build in CI or a container builder and copy only the artifacts to production.
+Dotted module names produce an artifact tree for overlaying into the existing application's package tree. They do not create package initializers; a regular package on another import path may take precedence over a standalone namespace directory. For a standalone build use a flat module name.
+
+Build in CI or a container builder and copy only the artifacts to production. The destination is reserved only after a successful build; publication into that new directory is not a filesystem-wide atomic transaction.
 The production runtime does not need a C compiler or Cython for ordinary
 generated modules. Explicit imports of Cython in fallback source may require
 Cython's shadow runtime. Benchmark and compare behavior before deployment.

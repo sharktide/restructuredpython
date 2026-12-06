@@ -17,7 +17,8 @@ from .restructuredpython import parse
 
 def _module_parts(name):
     parts = name.split(".")
-    if not all(part.isascii() and part.isidentifier() and not keyword.iskeyword(part)
+    reserved = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+    if not all(part.upper() not in reserved and part.isascii() and part.isidentifier() and not keyword.iskeyword(part)
                and part != "__init__" for part in parts):
         raise ValueError("module must be a dotted ASCII Python module name, not a package initializer")
     return parts
@@ -33,7 +34,7 @@ def _build_extension(module, source, build, output, typed):
     # can override settings; this is not a compiler sandbox.
     directives = {
         "language_level": 3, "annotation_typing": typed,
-        "infer_types": False, "binding": True, "cache_builtins": False,
+        "infer_types": False, "binding": True,
         "boundscheck": True, "wraparound": True, "nonecheck": True,
         "initializedcheck": True, "overflowcheck": True, "cdivision": False,
     }
@@ -94,9 +95,14 @@ def build_module(filename, output_dir, *, module=None, typed=False, python_only=
             shutil.copyfile(fallback, build_source)
             binary = _build_extension(module, build_source, build, output, typed)
             artifacts.append(binary.relative_to(output))
-        if destination.exists() or destination.is_symlink():
-            raise FileExistsError(f"Output directory already exists: {destination}")
-        os.rename(output, destination)
+        # mkdir reserves the destination without replacing an existing directory.
+        # The build is complete before publication; directory copying is not atomic.
+        destination.mkdir()
+        try:
+            shutil.copytree(output, destination, dirs_exist_ok=True)
+        except BaseException:
+            shutil.rmtree(destination)
+            raise
     return [destination / path for path in artifacts]
 
 

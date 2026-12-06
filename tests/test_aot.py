@@ -43,7 +43,7 @@ class AOTTests(unittest.TestCase):
         self.assertEqual(self.run_module(dest)[:2], [3, 3])
         with self.assertRaises(FileExistsError):
             build_module(self.source, dest, python_only=True)
-        for name in ("../bad", "a/b", "class", "pkg.__init__", "a..b"):
+        for name in ("../bad", "a/b", "class", "pkg.__init__", "a..b", "con", "pkg.NUL", "COM1"):
             with self.assertRaises(ValueError):
                 build_module(self.source, self.root / "bad", module=name, python_only=True)
 
@@ -85,3 +85,9 @@ class AOTTests(unittest.TestCase):
             cwd=dest, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(artifacts), 2)
+
+    def test_dotted_artifact_tree(self):
+        dest = self.root / "dotted"
+        paths = build_module(self.source, dest, module="pkg.demo", python_only=True)
+        self.assertEqual(paths, [dest / "pkg" / "demo.py"])
+        self.assertFalse((dest / "pkg" / "__init__.py").exists())
