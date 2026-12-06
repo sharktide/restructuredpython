@@ -23,6 +23,7 @@ dependencies = []
 [project.scripts]
 repy = "restructuredpython.restructuredpython:main"
 repycl = "restructuredpython.restructuredpython:launch"
+repy-profile = "restructuredpython.profiling:main"
 
 [tool.setuptools.packages.find]
 include = ["restructuredpython*"]

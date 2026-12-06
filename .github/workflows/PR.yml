@@ -36,6 +36,9 @@ jobs:
       - name: Benchmark compiler (report only)
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
         run: python benchmarks/compiler.py --blocks 5000 --repeat 5
+      - name: Benchmark runtime (report only)
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
+        run: python benchmarks/runtime.py --repeat 7 --number 200
   Build:
     runs-on: ubuntu-latest
     steps:
