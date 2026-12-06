@@ -106,8 +106,7 @@ def _expand_header(path, mode, stack, seen, root, max_unroll):
     headers, body = _process_includes(_read_source(path), path.parent, mode,
                                       (*stack, path), seen, root, max_unroll)
     seen.add(path)
-    generated = headers + parse_repython(body, mode, max_unroll=max_unroll)
-    return optimize_python(generated, _configured_optimization(root, optimization)).source + "\n"
+    return headers + parse_repython(body, mode, max_unroll=max_unroll) + "\n"
 
 
 def _process_includes(code, directory, mode, stack, seen, root, max_unroll):
@@ -119,11 +118,12 @@ def _process_includes(code, directory, mode, stack, seen, root, max_unroll):
     return "".join(headers), body
 
 
-def compile_header_file(header_filename, mode="classic", *, max_unroll=None):
+def compile_header_file(header_filename, mode="classic", *, max_unroll=None, optimization=None):
     """Transpile a header, resolving nested includes inside its source tree."""
     path = Path(header_filename).resolve()
     root = _source_root(path.parent)
-    return _expand_header(path, mode, (), set(), root, _configured_unroll(root, max_unroll))
+    generated = _expand_header(path, mode, (), set(), root, _configured_unroll(root, max_unroll))
+    return optimize_python(generated, _configured_optimization(root, optimization)).source
 
 
 def process_includes(code, input_file=".", mode="classic", *, include_root=None,
@@ -152,7 +152,8 @@ def parse(source_code, *, filename=".", mode="classic", include_root=None,
     max_unroll = _configured_unroll(root, max_unroll)
     headers, body = process_includes(source_code, filename, mode, include_root=root,
                                     max_unroll=max_unroll)
-    return headers + parse_repython(body, mode, max_unroll=max_unroll)
+    generated = headers + parse_repython(body, mode, max_unroll=max_unroll)
+    return optimize_python(generated, _configured_optimization(root, optimization)).source
 
 
 def _output_path(source, output=None):

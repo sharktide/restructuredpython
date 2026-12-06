@@ -60,4 +60,34 @@ class OptimizerTests(unittest.TestCase):
             self.assertIn("value = True", target.read_text(encoding="utf-8"))
             repy.compile_project(config, optimization=0)
             self.assertIn("1 < 2", target.read_text(encoding="utf-8"))
-            self.assertEqual(repy.main([str(source), "-O2", "--check"]), 0)
+            self.assertEqual(repy.main([str(source), "-O0"]), 0)
+            self.assertIn("1 < 2", target.read_text(encoding="utf-8"))
+            self.assertEqual(repy.main([str(source), "-O2"]), 0)
+            self.assertIn("value = True", target.read_text(encoding="utf-8"))
+
+    def test_includes_and_header_api(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            header = root / "shared.cdata"
+            header.write_text("shared = 2 + 3\n", encoding="utf-8")
+            main = root / "main.repy"
+            main.write_text("include 'shared.cdata'\nvalue = 4 + 5\n", encoding="utf-8")
+            output = repy.compile_file(main, optimization=2).read_text(encoding="utf-8")
+            self.assertIn("shared = 5", output)
+            self.assertIn("value = 9", output)
+            self.assertIn("shared = 5", repy.compile_header_file(header, optimization=2))
+
+    def test_arithmetic_and_discarded_pass_counts(self):
+        result = optimize_python("x = 2 + 3 if True else 4 + 5\n", 2)
+        self.assertEqual(result.passes, {"constant_branch": 1, "literal_arithmetic": 1})
+        self.assertIn("x = 5", result.source)
+        for source in ("x = 1 // 0", "x = 2 ** 1000000", "x = 1 << 1000000"):
+            self.assertEqual(optimize_python(source, 2).source, source)
+
+    def test_no_new_docstrings_or_changed_annotations(self):
+        source = 'from __future__ import annotations\ndef f(x: 1 + 2) -> 2 + 3:\n    "one" if True else "two"\n    return 4 + 5\n'
+        before, after = {}, {}
+        exec(source, before)
+        exec(optimize_python(source, 2).source, after)
+        self.assertIsNone(after["f"].__doc__)
+        self.assertEqual(before["f"].__annotations__, after["f"].__annotations__)

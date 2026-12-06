@@ -12,10 +12,16 @@ MAX_LITERAL_ITEMS = 128
 MAX_INT_BITS = 256
 MAX_STRING_SIZE = 4096
 MAX_AST_NODES = 200_000
+MAX_SOURCE_CHARS = 8 * 1024 * 1024
 
 _OPERATORS = {
     ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
     ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge,
+}
+_INTEGER_OPERATORS = {
+    ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+    ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod,
+    ast.BitAnd: operator.and_, ast.BitOr: operator.or_, ast.BitXor: operator.xor,
 }
 _LITERAL_TYPES = (int, bool, str, bytes, type(None))
 
@@ -73,17 +79,58 @@ class _Optimizer(ast.NodeTransformer):
             self.stats["immutable_membership"] += 1
         return node
 
-    def visit_IfExp(self, node):
+    def visit_BinOp(self, node):
         node = self.generic_visit(node)
-        if isinstance(node.test, ast.Constant) and type(node.test.value) is bool:
-            # Removing a walrus/yield can change scope or generator status.
-            discarded = node.orelse if node.test.value else node.body
-            if any(isinstance(n, (ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Await))
-                   for n in ast.walk(discarded)):
+        if (type(node.op) in _INTEGER_OPERATORS and _literal(node.left)
+                and _literal(node.right) and type(node.left.value) is int
+                and type(node.right.value) is int):
+            try:
+                result = _INTEGER_OPERATORS[type(node.op)](node.left.value, node.right.value)
+            except ArithmeticError:
                 return node
-            chosen = node.body if node.test.value else node.orelse
-            return self.replace(node, chosen, "constant_branch")
+            if result.bit_length() <= MAX_INT_BITS:
+                return self.replace(node, ast.Constant(result), "literal_arithmetic")
         return node
+
+    def visit_Expr(self, node):
+        # Turning a leading conditional string expression into a literal
+        # would create a new module/class/function docstring.
+        if isinstance(node.value, ast.IfExp):
+            return node
+        return self.generic_visit(node)
+
+    def visit_IfExp(self, node):
+        node.test = self.visit(node.test)
+        if isinstance(node.test, ast.Constant) and type(node.test.value) is bool:
+            discarded = node.orelse if node.test.value else node.body
+            # Removing bindings, await/yield or name references can change
+            # scope, closure contents or generator status.
+            if not any(isinstance(n, (ast.Name, ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Await))
+                       for n in ast.walk(discarded)):
+                chosen = node.body if node.test.value else node.orelse
+                return self.replace(node, self.visit(chosen), "constant_branch")
+        node.body = self.visit(node.body)
+        node.orelse = self.visit(node.orelse)
+        return node
+
+    def visit_AnnAssign(self, node):
+        # Annotations may be stringized or evaluated lazily.
+        if node.value is not None:
+            node.value = self.visit(node.value)
+        return node
+
+    def visit_arg(self, node):
+        return node
+
+    def visit_FunctionDef(self, node):
+        saved = node.returns
+        node.returns = None
+        try:
+            return self.generic_visit(node)
+        finally:
+            node.returns = saved
+
+    visit_AsyncFunctionDef = visit_FunctionDef
 
     def visit_UnaryOp(self, node):
         node = self.generic_visit(node)
@@ -103,11 +150,14 @@ def optimize_python(source, level=1):
         raise TypeError("source must be a string")
     if level == 0:
         return OptimizationResult(source, {})
-    # Validate before transforming to avoid hiding invalid control flow.
-    compile(source, "<repy optimizer>", "exec")
-    tree = ast.parse(source)
-    if sum(1 for _ in ast.walk(tree)) > MAX_AST_NODES:
+    if len(source) > MAX_SOURCE_CHARS:
         return OptimizationResult(source, {})
+    tree = ast.parse(source)
+    for count, _ in enumerate(ast.walk(tree), 1):
+        if count > MAX_AST_NODES:
+            return OptimizationResult(source, {})
+    # Validate the parsed AST before rewriting control flow.
+    compile(tree, "<repy optimizer>", "exec")
     transform = _Optimizer(level)
     tree = transform.visit(tree)
     if not transform.stats:
