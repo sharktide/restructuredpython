@@ -23,3 +23,5 @@ assume it makes financial reservations or externally visible side effects
 atomic. Limits apply per call, not across the application. Inputs and
 results remain in memory; use a separate streaming design for unbounded
 workloads. The runtime package is required.
+
+A callback that raises CancelledError independently is reported as a failure rather than returning an incomplete list. If a worker is explicitly cancelled, the helper does not return incomplete results. Workers do not claim further items after a cancellation request, even if a callback suppresses that cancellation.

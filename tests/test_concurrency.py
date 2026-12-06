@@ -66,3 +66,38 @@ class BoundedMapTests(unittest.IsolatedAsyncioTestCase):
             await bounded_map(work, iter([1]))
         with self.assertRaises(ValueError):
             await bounded_map(work, [None] * 100001)
+
+
+    async def test_callback_cancellation_cannot_return_partial_success(self):
+        async def work(value):
+            if value == 1:
+                raise asyncio.CancelledError
+            return value
+        with self.assertRaises(ExceptionGroup) as error:
+            await bounded_map(work, [0, 1, 2], limit=1)
+        self.assertTrue(any(isinstance(e, RuntimeError) for e in error.exception.exceptions))
+
+    async def test_cancelled_worker_does_not_start_more_work(self):
+        started = asyncio.Event()
+        seen = []
+        async def work(value):
+            seen.append(value)
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                return value
+        task = asyncio.create_task(bounded_map(work, [1, 2, 3], limit=1))
+        await started.wait()
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(seen, [1])
+
+    async def test_self_cancelled_worker_does_not_return_partial_success(self):
+        async def work(value):
+            asyncio.current_task().cancel()
+            await asyncio.sleep(0)
+            return value
+        with self.assertRaisesRegex(RuntimeError, "worker was cancelled"):
+            await bounded_map(work, [1], limit=1)
