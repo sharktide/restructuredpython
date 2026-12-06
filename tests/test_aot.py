@@ -1,4 +1,3 @@
-import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -66,3 +65,23 @@ class AOTTests(unittest.TestCase):
         fallback = self.run_module(dest)
         self.assertEqual(fallback[:2], native[:2])
         self.assertEqual(Path(fallback[2]).suffix, ".py")
+
+    @unittest.skipUnless(os.getenv("REPY_TEST_AOT") == "1", "AOT compiler CI only")
+    def test_typed_numeric_module(self):
+        self.source.write_text(
+            "import cython\n"
+            "def sum_squares(n: cython.int) -> cython.longlong {\n"
+            "    i: cython.int = 0\n"
+            "    total: cython.longlong = 0\n"
+            "    for i in range(n) {\n"
+            "        total += i * i\n"
+            "    }\n"
+            "    return total\n"
+            "}\n", encoding="utf-8")
+        dest = self.root / "typed"
+        artifacts = build_module(self.source, dest, typed=True)
+        result = subprocess.run([sys.executable, "-c",
+            "import demo; assert demo.sum_squares(1000) == sum(i*i for i in range(1000))"],
+            cwd=dest, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(artifacts), 2)

@@ -90,7 +90,7 @@ def build_module(filename, output_dir, *, module=None, typed=False, python_only=
             # Cython generates files from a separate source copy; do not
             # publish generated C, object files or build metadata.
             build_source = build / relative
-            build_source.parent.mkdir(parents=True)
+            build_source.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(fallback, build_source)
             binary = _build_extension(module, build_source, build, output, typed)
             artifacts.append(binary.relative_to(output))
