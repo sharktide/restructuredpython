@@ -40,6 +40,14 @@ def _constant(node, value):
     return isinstance(node, ast.Constant) and type(node.value) is type(value) and node.value == value
 
 
+def _record_field(node, item):
+    if (isinstance(node, ast.Subscript) and _name(node.value, item)
+            and isinstance(node.slice, ast.Constant) and type(node.slice.value) is str
+            and len(node.slice.value) <= 128):
+        return node.slice.value
+    return None
+
+
 def _body(fn):
     body = fn.body
     if (body and isinstance(body[0], ast.Expr)
@@ -71,11 +79,18 @@ def recognize(fn):
                     and isinstance(update.op, ast.Add) and _name(ret.value, accumulator)):
                 if _name(update.value, item):
                     return "sum_ints"
+                field = _record_field(update.value, item)
+                if field is not None:
+                    return ("sum_field_ints", field)
                 call = update.value
                 if (isinstance(call, ast.Call) and _name(call.func, "len")
-                        and len(call.args) == 1 and _name(call.args[0], item) and not call.keywords
+                        and len(call.args) == 1 and not call.keywords
                         and "len" not in {accumulator, item, names[0]}):
-                    return "sum_lengths"
+                    if _name(call.args[0], item):
+                        return "sum_lengths"
+                    field = _record_field(call.args[0], item)
+                    if field is not None:
+                        return ("sum_field_lengths", field)
     if len(names) == 2 and len(body) == 2:
         loop, ret = body
         if (isinstance(loop, ast.For) and isinstance(loop.target, ast.Name)
@@ -119,8 +134,9 @@ def lower_native(source, marker):
     while alias in unicodedata.normalize('NFKC', source):
         alias += '_'
     for node, kernel in marked:
+        arguments = kernel if isinstance(kernel, tuple) else (kernel,)
         node.decorator_list = [ast.Call(func=ast.Name(id=alias, ctx=ast.Load()),
-                                       args=[ast.Constant(kernel)], keywords=[])]
+                                       args=[ast.Constant(value) for value in arguments], keywords=[])]
     index = 0
     for i, node in enumerate(tree.body):
         if (i == 0 and isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
@@ -133,6 +149,16 @@ def lower_native(source, marker):
     tree.body.insert(index, ast.ImportFrom(module="restructuredpython.native_runtime",
                                           names=[ast.alias(name="native_function", asname=alias)], level=0))
     return ast.unparse(ast.fix_missing_locations(tree)) + "\n"
+
+
+def _valid_kernel_arguments(args):
+    if not args or not isinstance(args[0], ast.Constant) or type(args[0].value) is not str:
+        return False
+    if args[0].value in {"sum_lengths", "sum_ints", "contains_any"}:
+        return len(args) == 1
+    return (args[0].value in {"sum_field_lengths", "sum_field_ints"} and len(args) == 2
+            and isinstance(args[1], ast.Constant) and type(args[1].value) is str
+            and len(args[1].value) <= 128)
 
 
 def validate_native_bindings(source):
@@ -158,9 +184,7 @@ def validate_native_bindings(source):
         if isinstance(node, ast.FunctionDef):
             for dec in node.decorator_list:
                 if (isinstance(dec, ast.Call) and isinstance(dec.func, ast.Name)
-                        and dec.func.id in imports and len(dec.args) == 1
-                        and isinstance(dec.args[0], ast.Constant)
-                        and dec.args[0].value in {"sum_lengths", "sum_ints", "contains_any"}
+                        and dec.func.id in imports and _valid_kernel_arguments(dec.args)
                         and not dec.keywords):
                     allowed.add(dec.func)
     for node in ast.walk(tree):

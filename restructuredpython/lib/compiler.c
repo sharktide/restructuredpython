@@ -375,7 +375,94 @@ static PyObject *native_contains_any(PyObject *self, PyObject *args) {
     Py_RETURN_FALSE;
 }
 
+
+/* Record fields: validate every dictionary key before looking up the literal.
+ * Even an exact dict can contain custom key objects whose __eq__ is arbitrary
+ * Python code. Never call them on the speculative fast path. */
+#define MAX_RECORD_FIELDS 32
+#define MAX_RECORDS 8192
+
+static PyObject *native_sum_fields(PyObject *args, int lengths) {
+    PyObject *values, *field;
+    if (!PyArg_ParseTuple(args, "OO:sum_fields", &values, &field)) {
+        return NULL;
+    }
+    if (!PyUnicode_CheckExact(field) || PyUnicode_GET_LENGTH(field) > 128) {
+        Py_RETURN_NOTIMPLEMENTED;
+    }
+    if (PyErr_CheckSignals() < 0) {
+        return NULL;
+    }
+    Py_ssize_t n = sequence_size(values);
+    if (n < 0 || n > MAX_RECORDS) {
+        Py_RETURN_NOTIMPLEMENTED;
+    }
+    Py_ssize_t length_total = 0;
+    long long integer_total = 0;
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        PyObject *record = sequence_item(values, i);
+        if (!PyDict_CheckExact(record) || PyDict_Size(record) > MAX_RECORD_FIELDS) {
+            Py_RETURN_NOTIMPLEMENTED;
+        }
+        Py_ssize_t position = 0;
+        PyObject *key, *ignored;
+        while (PyDict_Next(record, &position, &key, &ignored)) {
+            if (!PyUnicode_CheckExact(key)) {
+                Py_RETURN_NOTIMPLEMENTED;
+            }
+        }
+        PyObject *value = PyDict_GetItemWithError(record, field);
+        if (value == NULL) {
+            if (PyErr_Occurred()) {
+                return NULL;
+            }
+            /* Preserve the original KeyError and its traceback via fallback. */
+            Py_RETURN_NOTIMPLEMENTED;
+        }
+        if (lengths) {
+            if (!PyUnicode_CheckExact(value)) {
+                Py_RETURN_NOTIMPLEMENTED;
+            }
+            Py_ssize_t length = PyUnicode_GET_LENGTH(value);
+            if (length > PY_SSIZE_T_MAX - length_total) {
+                Py_RETURN_NOTIMPLEMENTED;
+            }
+            length_total += length;
+        } else {
+            if (!PyLong_CheckExact(value)) {
+                Py_RETURN_NOTIMPLEMENTED;
+            }
+            int overflow = 0;
+            long long number = PyLong_AsLongLongAndOverflow(value, &overflow);
+            if (PyErr_Occurred()) {
+                return NULL;
+            }
+            if (overflow || (number > 0 && integer_total > LLONG_MAX - number)
+                         || (number < 0 && integer_total < LLONG_MIN - number)) {
+                Py_RETURN_NOTIMPLEMENTED;
+            }
+            integer_total += number;
+        }
+    }
+    if (PyErr_CheckSignals() < 0) {
+        return NULL;
+    }
+    return lengths ? PyLong_FromSsize_t(length_total) : PyLong_FromLongLong(integer_total);
+}
+
+static PyObject *native_sum_field_lengths(PyObject *self, PyObject *args) {
+    (void)self;
+    return native_sum_fields(args, 1);
+}
+
+static PyObject *native_sum_field_ints(PyObject *self, PyObject *args) {
+    (void)self;
+    return native_sum_fields(args, 0);
+}
+
 static PyMethodDef methods[] = {
+    {"sum_field_lengths", native_sum_field_lengths, METH_VARARGS, "Sum exact string field lengths."},
+    {"sum_field_ints", native_sum_field_ints, METH_VARARGS, "Sum exact integer fields with overflow fallback."},
     {"sum_lengths", native_sum_lengths, METH_O, "Sum lengths of exact Unicode strings."},
     {"sum_ints", native_sum_ints, METH_O, "Guarded signed integer reduction."},
     {"contains_any", native_contains_any, METH_VARARGS, "Ordered Unicode substring search."},

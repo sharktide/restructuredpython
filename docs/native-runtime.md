@@ -4,6 +4,7 @@
 compiler-recognized native kernel. Currently supported:
 
 * A zero-initialized accumulator adding each integer in an iterable.
+* A zero-initialized accumulator adding `record["literal"]` integer fields or `len(record["literal"])` string field lengths.
 * A zero-initialized accumulator adding `len(item)` for each string.
 * A loop returning true on the first substring match, otherwise false
   (arguments in order: text, needles).
@@ -38,3 +39,5 @@ as a substitute for authorization or billing correctness tests.
 Do not combine native=True with other OPTIMIZE options or decorators.
 
 The GIL stays held for short, bounded kernels over borrowed references from mutable Python lists. Releasing it mid-scan would permit concurrent list mutation and unsafe borrowed-pointer access. Pending signals are checked before and after bounded fast paths, not while borrowing objects; larger workloads use the original Python implementation.
+
+Record fast paths accept exact built-in dictionaries with only exact string keys, up to 32 fields per record, 8,192 records, and literal field names up to 128 code points. Unsupported values, missing keys, custom key behavior, and integer overflow fall back to Python. These kernels are suitable for homogeneous JSON-derived message records; mixed multimodal content uses the original Python path. Do not use this as a substitute for tokenization or financial arithmetic.

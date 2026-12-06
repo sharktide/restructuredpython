@@ -10,6 +10,15 @@ import restructuredpython as repy
 
 REPY = """
 <OPTIMIZE native=True>
+def count_record_chars(records: list[dict]) -> int {
+    total = 0
+    for record in records {
+        total += len(record["content"])
+    }
+    return total
+}
+
+<OPTIMIZE native=True>
 def count_chars(messages: list[str]) -> int {
     total = 0
     for message in messages {
@@ -58,13 +67,22 @@ def baseline_usage(tokens):
     return total
 
 
+def baseline_record_chars(records):
+    total = 0
+    for record in records:
+        total += len(record["content"])
+    return total
+
+
 def workloads():
     rng = random.Random(42)
     messages = ["synthetic prompt 😀 你好 " * rng.randrange(1, 20) for _ in range(4096)]
     tokens = [rng.randrange(1, 16000) for _ in messages]
     prompt = "synthetic query text " * 40 + "target"
     keywords = [f"keyword_{i}" for i in range(200)] + ["target"]
+    records = [{"role": "user", "content": text} for text in messages]
     return [
+        ("message_record_character_reduction", baseline_record_chars, "count_record_chars", (records,)),
         ("message_character_reduction", baseline_chars, "count_chars", (messages,)),
         ("routing_keyword_scan", baseline_keywords, "contains_keyword", (prompt, keywords)),
         ("integer_usage_aggregation", baseline_usage, "total_usage", (tokens,)),
