@@ -1,0 +1,34 @@
+# Ahead-of-time module builds (experimental)
+
+For broader native code generation REPY supports an optional Cython backend.
+Cython translates generated Python into C and builds a platform-specific
+extension through setuptools. This is an explicit build operation, not JIT.
+
+```bash
+python -m pip install 'restructuredpython[aot]'
+repy-aot kernels.repy --module kernels --output-dir build-kernels
+```
+
+The output directory must be new. It contains the generated `kernels.py`
+and a CPython extension (`.so` or `.pyd`). Put the output directory on the
+import path to use the native module. If the binary is absent, Python imports
+the source normally; an incompatible or broken binary is an import error,
+not silently suppressed. Use `--python-only` to produce a fallback-only build.
+Do not import binaries built for another Python ABI or platform.
+
+Ordinary Python annotations remain ordinary by default. `--typed` explicitly
+enables Cython annotation typing, which can change accepted types, overflow
+and introspection semantics. Cython's pure Python mode supports explicit
+C types, typed memoryviews, nogil functions and native parallel constructs
+for advanced users; these are Cython backend features, not new REPY syntax.
+Safety checks are enabled in our default directives; trusted source can
+override them. Cython builds and source are trusted build inputs, not a sandbox.
+Never build untrusted code with this command.
+
+Build in CI or a container builder and copy only the artifacts to production.
+The production runtime does not need a C compiler or Cython for ordinary
+generated modules. Explicit imports of Cython in fallback source may require
+Cython's shadow runtime. Benchmark and compare behavior before deployment.
+
+See [Cython pure Python mode](https://cython.readthedocs.io/en/latest/src/tutorial/pure.html)
+and [setuptools compilation](https://cython.readthedocs.io/en/latest/src/userguide/compilation_setuptools.html).
