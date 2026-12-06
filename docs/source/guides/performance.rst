@@ -86,3 +86,5 @@ Reports contain relative filenames, function names and timings, not arguments.
    concurrency
    incremental-output
    source-maps
+   loop-fusion
+   typed-aot

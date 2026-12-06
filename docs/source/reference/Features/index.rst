@@ -18,3 +18,4 @@ Each of these pages will describe one feature of the reStructuredPython **syntax
    OPTIMIZE
    convenience-syntax
    expressions
+   constexpr

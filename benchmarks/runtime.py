@@ -10,6 +10,16 @@ import restructuredpython as repy
 
 REPY = """
 <OPTIMIZE native=True>
+def fused_usage(records: list[dict]):
+    prompt = 0
+    for row in records:
+        prompt += row["prompt_tokens"]
+    completion = 0
+    for row in records:
+        completion += row["completion_tokens"]
+    return prompt, completion
+
+<OPTIMIZE native=True>
 def count_record_chars(records: list[dict]) -> int {
     total = 0
     for record in records {
@@ -74,6 +84,16 @@ def baseline_record_chars(records):
     return total
 
 
+def baseline_fused_usage(records):
+    prompt = 0
+    for row in records:
+        prompt += row["prompt_tokens"]
+    completion = 0
+    for row in records:
+        completion += row["completion_tokens"]
+    return prompt, completion
+
+
 def workloads():
     rng = random.Random(42)
     messages = ["synthetic prompt 😀 你好 " * rng.randrange(1, 20) for _ in range(4096)]
@@ -81,7 +101,9 @@ def workloads():
     prompt = "synthetic query text " * 40 + "target"
     keywords = [f"keyword_{i}" for i in range(200)] + ["target"]
     records = [{"role": "user", "content": text} for text in messages]
+    usage = [{"prompt_tokens": value, "completion_tokens": value // 2} for value in tokens]
     return [
+        ("fused_integer_record_reductions", baseline_fused_usage, "fused_usage", (usage,)),
         ("message_record_character_reduction", baseline_record_chars, "count_record_chars", (records,)),
         ("message_character_reduction", baseline_chars, "count_chars", (messages,)),
         ("routing_keyword_scan", baseline_keywords, "contains_keyword", (prompt, keywords)),

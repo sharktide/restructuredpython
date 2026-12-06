@@ -65,3 +65,13 @@ Expression conveniences
    text |> str.replace(?, "old", "new")
 
 See :doc:`Features/expressions` for evaluation order and supported contexts.
+
+Compile-time declarations
+-------------------------
+
+.. code-block:: repy
+
+   constexpr capacity(workers, batch) = workers * batch
+   const MAX_ITEMS = capacity(8, 128)
+
+See :doc:`Features/constexpr` for the bounded expression grammar and build-time snapshot semantics.

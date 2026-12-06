@@ -20,11 +20,13 @@ else:
 
 
 def native_function(kernel, field=None):
-    record_kernel = kernel in {"sum_field_lengths", "sum_field_ints"}
-    if kernel not in {"sum_lengths", "sum_ints", "contains_any", "sum_field_lengths", "sum_field_ints"}:
+    record_kernel = kernel in {"sum_field_lengths", "sum_field_ints", "sum_field_pair_ints"}
+    if kernel not in {"sum_lengths", "sum_ints", "contains_any", "sum_field_lengths", "sum_field_ints", "sum_field_pair_ints"}:
         raise ValueError(f"Unknown native kernel: {kernel}")
     if record_kernel and not _valid_record_field(field):
         raise ValueError("Native record kernels require one to four literal string fields of at most 128 characters each")
+    if kernel == 'sum_field_pair_ints' and (type(field) is not tuple or len(field) != 2):
+        raise ValueError('Fused record reductions require exactly two string fields')
     if not record_kernel and field is not None:
         raise ValueError("Unexpected field for native kernel")
 
