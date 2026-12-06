@@ -15,32 +15,36 @@
 """Execute compiled code in a fresh main module."""
 import sys
 from pathlib import Path
-from types import ModuleType
+from threading import RLock
+from types import CodeType, ModuleType
+
+_RUN_LOCK = RLock()
 
 
 def execute_code_temporarily(code, filename="<repy>", args=()):
     """Execute with script argv and sibling imports; restore interpreter state.
 
-    Like runpy, this changes process-global state and is not thread-safe.
-    Runtime exceptions propagate to the caller.
+    Serialize REPY runs, including nested calls on the same thread. Unrelated
+    threads still share process-global state; this is not a security sandbox.
     """
     filename = str(filename)
-    compiled = compile(code, filename, "exec")
+    compiled = code if isinstance(code, CodeType) else compile(code, filename, "exec")
     module = ModuleType("__main__")
     module.__file__ = filename
     module.__package__ = None
-    old_main = sys.modules.get("__main__")
-    old_argv = sys.argv
-    old_path = sys.path[:]
-    sys.modules["__main__"] = module
-    sys.argv = [filename, *args]
-    sys.path.insert(0, str(Path(filename).resolve().parent))
-    try:
-        exec(compiled, module.__dict__)
-    finally:
-        sys.argv = old_argv
-        sys.path[:] = old_path
-        if old_main is None:
-            sys.modules.pop("__main__", None)
-        else:
-            sys.modules["__main__"] = old_main
+    with _RUN_LOCK:
+        old_main = sys.modules.get("__main__")
+        old_argv = sys.argv
+        old_path = sys.path
+        try:
+            sys.modules["__main__"] = module
+            sys.argv = [filename, *args]
+            sys.path = [str(Path(filename).resolve().parent), *old_path]
+            exec(compiled, module.__dict__)
+        finally:
+            sys.argv = old_argv
+            sys.path = old_path
+            if old_main is None:
+                sys.modules.pop("__main__", None)
+            else:
+                sys.modules["__main__"] = old_main

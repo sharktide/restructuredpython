@@ -27,3 +27,14 @@ Header Files
             print('This function was made in a header file')
 
         afunctiondefinedintheheaderfile()
+
+Security and path resolution
+----------------------------
+
+Includes are limited to regular source files (``.cdata``, ``.repy`` or
+``.py``) inside the source directory or the configured project root. Nested
+includes resolve relative to the including file. Project compilation uses
+its working directory as the root; Python callers may explicitly pass
+``include_root`` to ``parse`` or ``compile_file``. Bundled dotted headers
+remain available. Paths and symbolic links outside these roots are rejected.
+This is file-path confinement, not a sandbox for executing untrusted code.

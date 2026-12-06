@@ -59,7 +59,7 @@ output = repy.compile_file("main.repy")
 repy.run_file("main.repy", args=["example"])
 ```
 
-`parse()` returns generated source. `compile_file()` validates before writing and returns the output path. `run_file()` executes in the current interpreter with a fresh main namespace; only run scripts you trust.
+`parse()` returns generated source. `compile_file()` validates before writing and returns the output path. Output must be a regular `.py` file, not a source file or symbolic link. Includes are confined to the source directory (or an explicitly selected `include_root`); project compilation uses its working directory as the root. Project outputs are staged before replacement, with best-effort rollback if replacement fails. `run_file()` executes trusted scripts in the current interpreter with serialized, fresh main namespaces; it is not a sandbox.
 
 ## Project configuration
 

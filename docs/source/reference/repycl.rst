@@ -15,5 +15,5 @@ redirected Windows CLI streams default to UTF-8 unless PYTHONIOENCODING
 is explicitly set.
 
 For programmatic use, call ``restructuredpython.run_file(path, args=[])``.
-It executes in the current interpreter and is not thread-safe.
-Only execute trusted REPY scripts.
+It executes in the current interpreter. REPY runs are serialized, but unrelated
+threads share process-global state. Only execute trusted REPY scripts.

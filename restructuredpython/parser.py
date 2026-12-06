@@ -16,12 +16,14 @@
 import ast
 import os
 import re
+import token
+import tokenize
 from .check_syntax import check_syntax
 
-def wrap_loops_for_optimization(code):
+def wrap_loops_for_optimization(code, loop_lines):
     """
     Rewrites for/while loops with <OPTIMIZE ...> annotations into runtime functions
-    with decorators. Supports loop unrolling via `unroll=N` and parallel execution.
+    with decorators. Parallel execution is opt-in; unsafe unrolling is rejected.
     """
     lines = code.split("\n")
     modified_lines = []
@@ -30,11 +32,13 @@ def wrap_loops_for_optimization(code):
 
     while i < len(lines):
         line = lines[i].strip()
-        if line.startswith("@optimize_loop("):
+        if i in loop_lines:
             decorator_line = lines[i]
 
             unroll_match = re.search(r'unroll\s*=\s*(\d+)', decorator_line)
             unroll_factor = int(unroll_match.group(1)) if unroll_match else 1
+            if unroll_factor > 1:
+                raise SyntaxError("Loop unrolling greater than 1 is not supported until it preserves Python semantics")
             parallel = "parallel=True" in decorator_line.replace(" ", "")
 
             loop_line = lines[i + 1].strip()
@@ -126,43 +130,7 @@ def wrap_loops_for_optimization(code):
                     loop_body.append(" " * new_indent + body_line.lstrip())
                     i += 1
 
-                if unroll_factor > 1 and loop_line.startswith(
-                        "for ") and "range(" in loop_line:
-                    range_match = re.search(r'range\(([^)]+)\)', loop_line)
-                    if range_match:
-                        range_args = range_match.group(1).split(',')
-                        if len(range_args) == 1:
-                            start, end, step = "0", range_args[0].strip(), str(
-                                unroll_factor)
-                        elif len(range_args) == 2:
-                            start, end = range_args[0].strip(
-                            ), range_args[1].strip()
-                            step = str(unroll_factor)
-                        elif len(range_args) == 3:
-                            start, end, step = [arg.strip()
-                                                for arg in range_args]
-                            step = f"({step}) * {unroll_factor}"
-
-                        var_match = re.match(
-                            r'for\s+(\w+)\s+in\s+range', loop_line)
-                        loop_var = var_match.group(1) if var_match else "i"
-
-                        new_loop_line = f"for {loop_var} in range({start}, {end}, {step}):"
-                        modified_lines[-1] = " " * \
-                            (loop_indent + 4) + new_loop_line
-
-                        for offset in range(unroll_factor):
-                            for body in loop_body:
-                                if offset == 0:
-                                    unrolled_line = body
-                                else:
-                                    unrolled_line = re.sub(
-                                        rf'\b{loop_var}\b', f"{loop_var}+{offset}", body)
-                                modified_lines.append(unrolled_line)
-                    else:
-                        modified_lines.extend(loop_body)
-                else:
-                    modified_lines.extend(loop_body)
+                modified_lines.extend(loop_body)
 
                 modified_lines.append(" " * loop_indent + f"{func_name}()")
         else:
@@ -225,7 +193,7 @@ def _depth_after_python(mask, depth=0):
     return depth
 
 
-def _is_block_open(mask):
+def _is_block_open(mask, line):
     text = mask.rstrip()
     if not _COMPOUND.match(text) or not text.endswith("{"):
         return False
@@ -233,6 +201,10 @@ def _is_block_open(mask):
     if _depth_after(header) != 0:
         return False
     if re.match(r"^\s*(?:match|case)\s*(?:=|:)", header):
+        return False
+    raw_header = line[:mask.rfind("{")].rstrip()
+    # A brace after an operator belongs to a Python set/dict expression.
+    if re.search(r"(?:\b(?:in|is|and|or|not)|[=,+*/%&|^~-])$", raw_header):
         return False
     return True
 
@@ -245,12 +217,90 @@ def _is_python(code):
     return True
 
 
+_FSTRING_PREFIX = re.compile(r"(?<!\w)(?:[fF][rR]?|[rR][fF])(?=['\"])")
+_FSTRING_START = getattr(token, "FSTRING_START", None)
+_FSTRING_END = getattr(token, "FSTRING_END", None)
+_TSTRING_START = getattr(token, "TSTRING_START", None)
+_TSTRING_END = getattr(token, "TSTRING_END", None)
+_TSTRING_PREFIX = re.compile(r"(?<!\w)(?:[tT][rR]?|[rR][tT])(?=['\"])")
+
+
+def _literal_end(lines, row, column):
+    """Use CPython's tokenizer for PEP 701/750 replacement-field grammar."""
+    def read_lines():
+        yield lines[row][column:] + "\n"
+        for index in range(row + 1, len(lines)):
+            yield lines[index] + "\n"
+        yield ""
+
+    tokens = tokenize.generate_tokens(iter(read_lines()).__next__)
+    starts = {_FSTRING_START, _TSTRING_START} - {None}
+    ends = {_FSTRING_END, _TSTRING_END} - {None}
+    depth = 0
+    try:
+        for item in tokens:
+            if item.type in starts:
+                depth += 1
+            elif item.type in ends:
+                depth -= 1
+                if depth == 0:
+                    end_row, end_col = item.end
+                    return row + end_row - 1, end_col + (column if end_row == 1 else 0)
+            elif depth == 0:
+                break
+    except (tokenize.TokenError, SyntaxError) as error:
+        raise SyntaxError(f"Invalid formatted string at line {row + 1}") from error
+    raise SyntaxError(f"Unterminated formatted string at line {row + 1}")
+
+
+def _lex_source_line(lines, row, quote, literal_end):
+    """Preserve complete formatted strings in mixed REPY/Python sources.
+
+    Ordinary lines stay on the native fast path. The Python 3.12+ tokenizer
+    handles nested replacement fields, same-quote strings and multiline fields.
+    """
+    line = lines[row]
+    if _FSTRING_START is None:
+        mask, quote, comment = _lex_line(line, quote)
+        return mask, quote, comment, None
+    offset = 0
+    parts = []
+    while True:
+        if literal_end is not None:
+            end_row, end_col = literal_end
+            if row < end_row:
+                parts.append(" " * (len(line) - offset))
+                return "".join(parts), None, len(line), literal_end
+            parts.append(" " * (end_col - offset))
+            offset = end_col
+            literal_end = None
+            quote = None
+        segment = line[offset:]
+        mask, next_quote, comment = _lex_line(segment, quote)
+        candidates = list(_FSTRING_PREFIX.finditer(segment))
+        if _TSTRING_START is not None:
+            candidates.extend(_TSTRING_PREFIX.finditer(segment))
+        candidate = next((match for match in sorted(candidates, key=lambda m: m.start())
+                          if mask[match.start():match.end()] == match.group()), None)
+        if candidate is None:
+            parts.append(mask)
+            return "".join(parts), next_quote, offset + comment, None
+        start = offset + candidate.start()
+        parts.append(mask[:candidate.start()])
+        # Mask the entire formatted literal, including its prefix. Continue
+        # scanning ordinary code after the matching closing quote.
+        literal_end = _literal_end(lines, row, start)
+        offset = start
+
+
 def _source_lines(code):
     """Yield lines with lexical context; convert standalone C-style comments."""
     quote = None
     in_comment = False
-    for line in code.split("\n"):
-        continued = quote is not None
+    literal_end = None
+    lines = code.split("\n")
+    for row, line in enumerate(lines):
+        continued = quote is not None or literal_end is not None
         stripped = line.lstrip()
         if in_comment or (not continued and stripped.startswith("/*")):
             indent = line[:len(line) - len(stripped)]
@@ -266,7 +316,7 @@ def _source_lines(code):
             line = indent + "# " + content.strip()
             yield line, " " * len(line), len(indent), True
             continue
-        mask, quote, comment = _lex_line(line, quote)
+        mask, quote, comment, literal_end = _lex_source_line(lines, row, quote, literal_end)
         yield line, mask, comment, continued
     if in_comment:
         raise SyntaxError("Unterminated multiline comment")
@@ -290,7 +340,7 @@ def split_includes(code):
         remaining.append(line)
         stripped = mask.rstrip()
         if not continued:
-            if depth == 0 and _is_block_open(stripped):
+            if depth == 0 and _is_block_open(mask, line):
                 continue
             if depth == 0 and stripped.strip() == "}":
                 continue
@@ -338,33 +388,111 @@ _pipeline_positions = (
 )
 
 
-def _chain_pipeline(line, mask, comment):
-    """Lower top-level pipelines, preserving indentation and inline comments."""
-    if "|>" not in mask:
-        return line
+_PAIRS = {"(": ")", "[": "]", "{": "}"}
+_STATEMENT_PREFIX = re.compile(r"\s*(?:return|yield(?:\s+from)?|assert|raise|if|elif|while|match|case|(?:async\s+)?with)\s+")
+_FOR_PREFIX = re.compile(r"\s*(?:async\s+)?for\b")
+
+
+def _lower_segment(text, mask, *, statement=False):
+    """Lower a pipeline in one expression or statement segment."""
     pipes, assignment = _pipeline_positions(mask)
     if not pipes:
-        return line
-
-    indent = line[:len(line) - len(line.lstrip())]
-    start = len(indent)
-    prefix = indent
+        return text
+    start = len(text) - len(text.lstrip())
+    end = len(text.rstrip())
     if assignment is not None:
-        prefix = line[:assignment + 1].rstrip() + " "
         start = assignment + 1
-    elif re.match(r"\s*return\s+", line):
-        start = re.match(r"\s*return\s+", line).end()
-        prefix += "return "
+    elif statement:
+        prefix = _STATEMENT_PREFIX.match(text)
+        if prefix:
+            start = prefix.end()
+        elif _FOR_PREFIX.match(text):
+            # The target may be tuple-unpacked; only the iterable is piped.
+            target = re.search(r"\bin\s+", mask[:pipes[0]])
+            if target:
+                start = target.end()
+        if re.match(r"\s*(?:async\s+)?with\b", text):
+            alias = re.search(r"\s+as\s+", mask[pipes[-1] + 2:])
+            if alias:
+                end = pipes[-1] + 2 + alias.start()
     positions = [start] + [p + 2 for p in pipes]
-    ends = pipes + [comment]
-    parts = [line[a:b].strip() for a, b in zip(positions, ends)]
+    ends = pipes + [end]
+    parts = [text[a:b].strip() for a, b in zip(positions, ends)]
     if any(not part for part in parts):
         raise SyntaxError("A pipeline requires a value and a callable on each side of |>.")
+    # Parenthesize callable expressions only when needed (e.g. lambdas).
     value = parts[0]
     for callable_expr in parts[1:]:
         value = f"{callable_expr}({value})"
-    suffix = ("  " + line[comment:]) if comment < len(line) else ""
-    return prefix + value + suffix
+    prefix = text[:start]
+    if assignment is not None:
+        prefix = prefix.rstrip() + " "
+    return prefix + value + text[end:]
+
+
+def _lower_group(text, mask, *, statement=False, nesting=0):
+    """Lower pipelines inside balanced bracket groups before their parent.
+
+    Separators outside bracket groups delimit independent expressions:
+    call arguments, collection elements, dict values, slices and statements.
+    Strings and comments are already masked by the lexical scanner.
+    """
+    if "|>" not in mask:
+        return text
+    if nesting >= 200:
+        raise SyntaxError("Pipeline nesting exceeds maximum depth (200)")
+    # All positions refer to original code points.
+    stack = []
+    groups = []
+    for index, char in enumerate(mask):
+        if char in _PAIRS:
+            stack.append((index, _PAIRS[char]))
+        elif stack and char == stack[-1][1]:
+            opening, _ = stack.pop()
+            if not stack:
+                groups.append((opening, index))
+    # Rewrite child groups and hide their interiors in the parent mask.
+    # Preserve their opening/closing delimiters and the outer source text.
+    for opening, closing in reversed(groups):
+        inner_mask = mask[opening + 1:closing]
+        if "|>" not in inner_mask:
+            continue
+        inner = _lower_group(text[opening + 1:closing], inner_mask, nesting=nesting + 1)
+        text = text[:opening + 1] + inner + text[closing:]
+        mask = mask[:opening + 1] + " " * len(inner) + mask[closing:]
+
+    # Separate expressions only at depth zero. Do not split a walrus operator.
+    depth = 0
+    separators = []
+    for index, char in enumerate(mask):
+        if char in _PAIRS:
+            depth += 1
+        elif char in _PAIRS.values():
+            depth = max(0, depth - 1)
+        elif depth == 0 and char in ",;:":
+            if char == ":" and mask[index + 1:index + 2] == "=":
+                continue
+            # A comma in the target of a for statement is not an expression
+            # boundary. Keep it together until the iterable begins.
+            if char == "," and statement and _FOR_PREFIX.match(mask):
+                if not re.search(r"\bin\b", mask[:index]):
+                    continue
+            separators.append(index)
+    result = []
+    start = 0
+    for stop in [*separators, len(text)]:
+        result.append(_lower_segment(text[start:stop], mask[start:stop], statement=statement))
+        if stop < len(text):
+            result.append(text[stop])
+        start = stop + 1
+    return "".join(result)
+
+
+def _chain_pipeline(line, mask, comment):
+    """Lower pipelines in headers, expressions and nested bracket groups."""
+    if "|>" not in mask:
+        return line
+    return _lower_group(line[:comment], mask[:comment], statement=True) + line[comment:]
 
 
 def parse_repython(code, mode="classic"):
@@ -381,6 +509,7 @@ def parse_repython(code, mode="classic"):
     depth = 0
     pending = None
     imports = set()
+    loop_lines = set()
     for number, (line, mask, comment, continued) in enumerate(_source_lines(code), 1):
         stripped = mask.strip()
         if not continued and depth == 0:
@@ -400,11 +529,15 @@ def parse_repython(code, mode="classic"):
                 else:
                     raise SyntaxError(f"OPTIMIZE must precede a loop or function at line {number}")
                 imports.add(decorator)
+                if decorator == "optimize_loop":
+                    loop_lines.add(len(modified))
                 modified.append(f"{indent}@{decorator}({pending})")
                 pending = None
-            if _is_block_open(mask):
+            if _is_block_open(mask, line):
                 brace = mask.rfind("{")
-                modified.append(line[:brace].rstrip() + ":" + line[brace + 1:])
+                header = line[:brace] + ":" + line[brace + 1:]
+                header_mask = mask[:brace] + ":" + mask[brace + 1:]
+                modified.append(_chain_pipeline(header, header_mask, comment).rstrip())
                 blocks.append(number)
                 continue
             if stripped == "}":
@@ -413,6 +546,7 @@ def parse_repython(code, mode="classic"):
                 blocks.pop()
                 modified.append(line[comment:] if comment < len(line) else "")
                 continue
+        if not continued:
             line = _chain_pipeline(line, mask, comment)
         depth = _depth_after(mask, depth)
         modified.append(line)
@@ -424,7 +558,7 @@ def parse_repython(code, mode="classic"):
         # Keep the import after a module docstring and any future imports.
         raw = "\n".join(modified)
         # Decorated loops are not valid Python until rewritten.
-        raw = wrap_loops_for_optimization(raw)
+        raw = wrap_loops_for_optimization(raw, loop_lines)
         tree = ast.parse(raw)
         index = 0
         for i, node in enumerate(tree.body):

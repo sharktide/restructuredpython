@@ -16,10 +16,13 @@
 import argparse
 import fnmatch
 import os
+import shutil
+import stat
 import sys
+import tempfile
 import tomllib
-from pathlib import Path
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 
 from .parser import parse_repython, split_includes
 from .tempload import execute_code_temporarily
@@ -30,88 +33,195 @@ except PackageNotFoundError:
     __version__ = "2.6.0"
 
 PREDEFINED_HEADERS_DIR = Path(__file__).resolve().parent / "predefined"
+_HEADER_SUFFIXES = {".repy", ".cdata", ".py"}
+_MAX_INCLUDE_DEPTH = 64
 
 
 def _read_source(path):
+    if not Path(path).is_file():
+        raise OSError(f"Not a regular source file: {path}")
     return Path(path).read_text(encoding="utf-8-sig")
 
 
-def _resolve_header(name, directory):
-    # Only dotted identifiers can resolve to built-in headers.
+def _resolve_header(name, directory, root):
+    """Resolve only source headers within the project or bundled header tree."""
+    builtin_root = PREDEFINED_HEADERS_DIR.resolve()
     if all(part.isidentifier() for part in name.split(".")):
-        candidate = PREDEFINED_HEADERS_DIR.joinpath(*name.split(".")).with_suffix(".py")
-        if candidate.is_file():
+        candidate = builtin_root.joinpath(*name.split(".")).with_suffix(".py").resolve()
+        if candidate.is_relative_to(builtin_root) and candidate.is_file():
             return candidate
-    return (directory / name).resolve()
+    candidate = (directory / name).resolve()
+    # A nested bundled header may reference another bundled header, not arbitrary
+    # installation files. A user-supplied header cannot escape its source root.
+    allowed = builtin_root if directory.is_relative_to(builtin_root) else root
+    if not candidate.is_relative_to(allowed):
+        raise ValueError(f"Include escapes allowed source root: {name!r}")
+    if candidate.suffix.lower() not in _HEADER_SUFFIXES:
+        raise ValueError(f"Unsupported header type: {name!r}")
+    if not candidate.is_file():
+        raise FileNotFoundError(f"Included file {name!r} not found (from {directory})")
+    return candidate
 
 
-def _expand_header(path, mode, stack, seen):
-    path = Path(path).resolve()
+def _expand_header(path, mode, stack, seen, root):
     if path in stack:
         cycle = " -> ".join(str(item) for item in (*stack, path))
         raise SyntaxError(f"Circular include: {cycle}")
     if path in seen:
         return ""
+    if len(stack) >= _MAX_INCLUDE_DEPTH:
+        raise SyntaxError(f"Maximum include depth ({_MAX_INCLUDE_DEPTH}) exceeded")
     headers, body = _process_includes(_read_source(path), path.parent, mode,
-                                      (*stack, path), seen)
+                                      (*stack, path), seen, root)
     seen.add(path)
     return headers + parse_repython(body, mode) + "\n"
 
 
-def _process_includes(code, directory, mode, stack, seen):
+def _process_includes(code, directory, mode, stack, seen, root):
     includes, body = split_includes(code)
     headers = []
     for name in includes:
-        path = _resolve_header(name, directory)
-        if not path.is_file():
-            raise FileNotFoundError(f"Included file {name!r} not found (from {directory})")
-        headers.append(_expand_header(path, mode, stack, seen))
+        path = _resolve_header(name, directory, root)
+        headers.append(_expand_header(path, mode, stack, seen, root))
     return "".join(headers), body
 
 
 def compile_header_file(header_filename, mode="classic"):
-    """Transpile a header, resolving nested includes relative to that header."""
-    return _expand_header(Path(header_filename), mode, (), set())
+    """Transpile a header, resolving nested includes inside its source tree."""
+    path = Path(header_filename).resolve()
+    return _expand_header(path, mode, (), set(), path.parent)
 
 
-def process_includes(code, input_file=".", mode="classic"):
-    """Return compiled includes and the remaining source."""
+def process_includes(code, input_file=".", mode="classic", *, include_root=None):
+    """Return compiled headers and source; disallow includes outside include_root."""
+    if not isinstance(code, str):
+        raise TypeError("source code must be a string")
+    code = code.replace("\r\n", "\n").replace("\r", "\n")
     if str(input_file) == ".":
-        directory, stack = Path.cwd(), ()
+        directory, stack = Path.cwd().resolve(), ()
     else:
         source = Path(input_file).resolve()
         directory, stack = source.parent, (source,)
-    return _process_includes(code, directory, mode, stack, set())
+    root = Path(include_root).resolve() if include_root is not None else directory
+    if not directory.is_relative_to(root):
+        raise ValueError(f"Source is outside the include root: {directory}")
+    return _process_includes(code, directory, mode, stack, set(), root)
 
 
-def parse(source_code, *, filename=".", mode="classic"):
-    """Transpile text without executing it or validating Python syntax."""
-    headers, body = process_includes(source_code, filename, mode)
+def parse(source_code, *, filename=".", mode="classic", include_root=None):
+    """Transpile text without executing it; includes are confined to the source root."""
+    headers, body = process_includes(source_code, filename, mode, include_root=include_root)
     return headers + parse_repython(body, mode)
 
 
-def compile_file(filename, output=None, *, check=False):
-    """Validate and compile a .repy file, returning the output path.
+def _output_path(source, output=None):
+    target = Path(output) if output is not None else source.with_suffix(".py")
+    if target.suffix.lower() != ".py":
+        raise ValueError(f"Output must be a .py file: {target}")
+    if target.is_symlink():
+        raise ValueError(f"Output must not be a symbolic link: {target}")
+    if target.resolve() == source.resolve() or (
+        target.exists() and source.exists() and source.samefile(target)
+    ):
+        raise ValueError("Output must not overwrite the source file")
+    if target.exists() and not target.is_file():
+        raise ValueError(f"Output must be a regular file: {target}")
+    return target
 
-    With check=True, no file is written; the returned path is the would-be output.
-    """
-    source = Path(filename)
+
+def _generate(source, *, include_root=None, mode="classic"):
     if source.suffix.lower() != ".repy":
         raise ValueError(f"Expected a .repy source file: {source}")
-    target = Path(output) if output is not None else source.with_suffix(".py")
-    if source.resolve() == target.resolve():
-        raise ValueError("Output must not overwrite the source file")
-    if target.exists() and source.samefile(target):
-        raise ValueError("Output must not overwrite the source file")
-    code = parse(_read_source(source), filename=source)
-    compile(code, str(source), "exec")
+    code = parse(_read_source(source), filename=source, mode=mode, include_root=include_root)
+    compiled = compile(code, str(source), "exec")
+    return code, compiled
+
+
+def _stage_file(target, *, code=None, backup=False):
+    """Create a sibling staging file; never truncate an existing output."""
+    fd, name = tempfile.mkstemp(prefix=".repy-", suffix=".tmp", dir=target.parent)
+    staged = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as file:
+            if backup:
+                with target.open("rb") as source:
+                    shutil.copyfileobj(source, file)
+            else:
+                file.write(code.encode("utf-8"))
+            file.flush()
+            os.fsync(file.fileno())
+        if target.exists():
+            if backup:
+                shutil.copymode(target, staged)
+            else:
+                os.chmod(staged, stat.S_IMODE(target.stat().st_mode) & 0o777)
+        return staged
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
+
+
+def _write_outputs(outputs):
+    """Stage all writes, atomically replace each target, roll back on failure.
+
+    This is best-effort project rollback, not a filesystem-wide transaction:
+    external processes must not edit the same targets during compilation.
+    """
+    staged = []
+    backups = {}
+    committed = []
+    retained = set()
+    try:
+        for target, code in outputs:
+            # Recheck after validation to catch changed output types.
+            if target.is_symlink() or (target.exists() and not target.is_file()):
+                raise ValueError(f"Unsafe output target: {target}")
+            if target.exists():
+                backups[target] = _stage_file(target, backup=True)
+            staged.append((target, _stage_file(target, code=code)))
+        for target, temporary in staged:
+            os.replace(temporary, target)
+            committed.append(target)
+    except BaseException as error:
+        failures = []
+        for target in reversed(committed):
+            try:
+                if target in backups:
+                    os.replace(backups[target], target)
+                else:
+                    target.unlink()
+            except OSError as rollback_error:
+                if target in backups:
+                    retained.add(backups[target])
+                failures.append(f"{target}: {rollback_error}")
+        if failures:
+            raise OSError(
+                f"Output rollback failed: {'; '.join(failures)}. "
+                f"Retained backups: {', '.join(map(str, retained))}"
+            ) from error
+        raise
+    finally:
+        for temporary in [path for _, path in staged] + list(backups.values()):
+            if temporary not in retained:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    # A temporary-file cleanup failure must not hide the real error.
+                    pass
+
+
+def compile_file(filename, output=None, *, check=False, include_root=None):
+    """Validate and compile a .repy file, returning the output path."""
+    source = Path(filename)
+    target = _output_path(source, output)
+    code, _ = _generate(source, include_root=include_root)
     if not check:
-        target.write_text(code, encoding="utf-8", newline="\n")
+        _write_outputs([(target, code)])
     return target
 
 
 def compile_project(filename, *, mode=None, check=False):
-    """Compile matching sources using the existing working-directory config rules."""
+    """Compile matching sources within the current working directory."""
     with Path(filename).open("rb") as file:
         data = tomllib.load(file)
     config = data.get("config", {})
@@ -135,23 +245,40 @@ def compile_project(filename, *, mode=None, check=False):
                    or (pattern.endswith("/") and name.startswith(pattern))
                    for pattern in patterns)
 
+    root = Path.cwd().resolve()
     files = sorted(p for p in Path(".").rglob("*")
                    if p.is_file() and p.suffix.lower() == ".repy" and not excluded(p))
-    # Validate every source before starting to write project outputs.
-    for path in files:
-        compile_file(path, check=True)
-    return [compile_file(path) for path in files] if not check else [
-        path.with_suffix(".py") for path in files
-    ]
+    pairs = []
+    seen = {}
+    for source in files:
+        if not source.resolve().is_relative_to(root):
+            raise ValueError(f"Project source escapes project root: {source}")
+        target = _output_path(source)
+        # Conservative case-folding prevents collisions on case-insensitive
+        # filesystems, including macOS volumes.
+        key = str(target.resolve()).casefold()
+        if key in seen:
+            raise ValueError(f"Output collision: {seen[key]} and {source} -> {target}")
+        seen[key] = source
+        pairs.append((source, target))
+    # Compile each source once and stage every result before replacing any output.
+    outputs = [(target, _generate(source, include_root=root)[0])
+               for source, target in pairs]
+    if not check:
+        _write_outputs(outputs)
+    return [target for target, _ in outputs]
+
+
+def _prepare_run(filename):
+    source = Path(filename).resolve()
+    _, compiled = _generate(source, mode="launch")
+    return source, compiled
 
 
 def run_file(filename, args=()):
-    """Transpile and run a script in an isolated main namespace."""
-    source = Path(filename).resolve()
-    if source.suffix.lower() != ".repy":
-        raise ValueError(f"Expected a .repy source file: {source}")
-    code = parse(_read_source(source), filename=source, mode="launch")
-    execute_code_temporarily(code, source, args)
+    """Run trusted code in a fresh main namespace (not a security sandbox)."""
+    source, compiled = _prepare_run(filename)
+    execute_code_temporarily(compiled, source, args)
 
 
 def _configure_windows_stdio():
@@ -173,8 +300,19 @@ def _report_error(error):
     return 1
 
 
+def _launch_cli(filename, args=()):
+    try:
+        source, compiled = _prepare_run(filename)
+    except (OSError, SyntaxError, ValueError, RuntimeError) as error:
+        return _report_error(error)
+    # Keep user-script tracebacks separate from compiler diagnostics.
+    execute_code_temporarily(compiled, source, args)
+    return 0
+
+
 def main(argv=None):
     """CLI compiler; return an exit status (use compile_file for programmatic calls)."""
+    _configure_windows_stdio()
     parser = argparse.ArgumentParser(prog="repy", description="Compile REPY to Python.")
     _version_option(parser)
     parser.add_argument("filename", help="A .repy file or repyconfig.toml")
@@ -184,13 +322,11 @@ def main(argv=None):
     parser.add_argument("-m", "--mode", help="Named project compile configuration")
     parser.add_argument("-l", "--launch", action="store_true", help="Run instead of compiling")
     args = parser.parse_args(argv)
+    if args.launch:
+        if args.output or args.check or args.mode:
+            parser.error("--launch cannot be combined with --output, --check or --mode")
+        return _launch_cli(args.filename)
     try:
-        if args.launch:
-            if args.output or args.check or args.mode:
-                parser.error("--launch cannot be combined with --output, --check or --mode")
-            _configure_windows_stdio()
-            run_file(args.filename)
-            return 0
         if Path(args.filename).name == "repyconfig.toml":
             if args.output:
                 parser.error("--output is only supported for single-file compilation")
@@ -204,23 +340,19 @@ def main(argv=None):
             for output in outputs:
                 print(f"{action}: {output}")
         return 0
-    except (OSError, SyntaxError, UnicodeError, ValueError) as error:
+    except (OSError, SyntaxError, ValueError, RuntimeError) as error:
         return _report_error(error)
 
 
 def launch(argv=None):
     """Run a REPY script, forwarding arguments and preserving exception tracebacks."""
+    _configure_windows_stdio()
     parser = argparse.ArgumentParser(prog="repycl", description="Run a REPY script.")
     _version_option(parser)
     parser.add_argument("filename")
     parser.add_argument("args", nargs=argparse.REMAINDER, help="Arguments for the script")
     args = parser.parse_args(argv)
-    try:
-        _configure_windows_stdio()
-        run_file(args.filename, args.args)
-    except (OSError, SyntaxError, UnicodeError) as error:
-        return _report_error(error)
-    return 0
+    return _launch_cli(args.filename, args.args)
 
 
 if __name__ == "__main__":

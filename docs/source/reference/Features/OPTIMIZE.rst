@@ -31,11 +31,11 @@ Arguments for <OPTIMIZE ...> on loops include:
 
 - ``profile=False``: Log execution time of the loop.
 
-- ``parallel=Flase``: Attempts **multithreading** using ``concurrent.futures.ThreadPoolExecutor``
+- ``parallel=False``: Attempts **multithreading** using ``concurrent.futures.ThreadPoolExecutor``
 
 - ``cache=False``: Enable memoization for loop-returning functions.
 
-- ``unroll=N``: Unrolls loops to preserve preformance
+- ``unroll=N``: Values greater than 1 are rejected until a semantics-preserving implementation is available. Earlier implementations could execute extra iterations or expand generated code without a bound.
 
 .. warning::
    **<OPTIMIZE parallel=True> on loops uses multithreading only.** 
@@ -63,7 +63,7 @@ to enable diagnostics and performance enhancements:
       return x ** 2
    }
 
-.. versionadded::
+.. versionadded:: 2.6.0
 
    Note: Function optimization now includes caching 
    as well profiling and tracing, starting from version 2.6.0
