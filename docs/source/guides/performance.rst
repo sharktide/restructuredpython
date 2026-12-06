@@ -25,7 +25,7 @@ Optimization levels
    * - O2
      - Also immutable literal membership lowering.
    * - O3
-     - Advanced opt-in passes; consult the optimizer guide.
+     - Also bounded local integer propagation in straight-line functions.
 
 .. code-block:: shell
 

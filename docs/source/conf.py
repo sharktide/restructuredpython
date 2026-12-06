@@ -1,7 +1,7 @@
 """Sphinx configuration."""
 from pathlib import Path
 import tomllib
-from pygments.lexers import PythonLexer
+from pygments.lexers import TextLexer
 from sphinx.highlighting import lexers
 
 project = "reStructuredPython"
@@ -20,4 +20,4 @@ html_theme_options = {
     "source_branch": "main",
     "source_directory": "docs/source/",
 }
-lexers["repy"] = PythonLexer()
+lexers["repy"] = TextLexer()

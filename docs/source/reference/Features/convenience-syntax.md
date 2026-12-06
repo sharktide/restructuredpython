@@ -2,7 +2,7 @@
 
 REPY adds two explicit conveniences that never affect valid Python source.
 
-```python
+```repy
 unless response.ok {
     report_error(response)
 }

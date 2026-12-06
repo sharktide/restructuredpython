@@ -8,7 +8,7 @@ Arguments:
     
     retry(retries=3, delay=1)
 
-*Defaults to 3 retries and 1 second delay.
+Defaults to 3 retries and 1 second delay.
 
 .. code-block:: repy
 
@@ -19,6 +19,7 @@ Arguments:
         result = "something"
         if mycondition() {
             raise SyntaxError('Retry this!')
+        }
         return result
     }
 
@@ -33,5 +34,6 @@ Or you could do this:
         result = "something"
         if mycondition() {
             raise SyntaxError('Retry this!')
+        }
         return result
     }

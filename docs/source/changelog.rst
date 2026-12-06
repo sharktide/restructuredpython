@@ -4,7 +4,7 @@ Changelog
 *Note: This changelog skips version 0.1.1*
 
 reStructuredPython 2
----------------
+--------------------
 
 .. raw:: html
 
@@ -91,7 +91,7 @@ reStructuredPython 2
     </details>
 
 reStructuredPython 1
----------------
+--------------------
 
 .. raw:: html
 
@@ -112,7 +112,7 @@ reStructuredPython 1
     </details>
 
 reStructuredPython 0
----------------
+--------------------
 
 .. raw:: html
 
