@@ -1,3 +1,4 @@
+import ast
 import unittest
 import restructuredpython as repy
 
@@ -92,7 +93,7 @@ if True {
 
 
     def test_mixed_python_annotations_and_dictionary_literals(self):
-        ns = self.run_source('''
+        source = '''
 unless: dict = {
     "x": 1,
 }
@@ -105,9 +106,15 @@ unless: {
 unless ["y"] = {
     "nested": 2,
 }
-''')
+'''
+        ns = self.run_source(source)
         self.assertEqual(ns["unless"], {"x": 1, "y": {"nested": 2}})
-        self.assertEqual(ns["__annotations__"]["unless"], {"annotation": 1})
+        # Python 3.14 lazily evaluates module annotations; compare syntax,
+        # not the implementation details of an exec() namespace.
+        annotations = [node.annotation for node in ast.parse(repy.parse(source)).body
+                       if isinstance(node, ast.AnnAssign)]
+        self.assertEqual(len(annotations), 2)
+        self.assertEqual(ast.literal_eval(annotations[1]), {"annotation": 1})
 
     def test_unindented_include_within_brace_rejected(self):
         for opener in ("unless False {", "if True {"):
