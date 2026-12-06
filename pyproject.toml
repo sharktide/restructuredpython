@@ -27,6 +27,7 @@ aot = ["Cython>=3.1,<4", "setuptools>=77"]
 repy = "restructuredpython.restructuredpython:main"
 repycl = "restructuredpython.restructuredpython:launch"
 repy-aot = "restructuredpython.aot:main"
+repy-profile = "restructuredpython.profiling:main"
 
 [tool.setuptools.packages.find]
 include = ["restructuredpython*"]

@@ -1,0 +1,40 @@
+# Native runtime specialization (experimental)
+
+`<OPTIMIZE native=True>` on a module-level synchronous function selects a
+compiler-recognized native kernel. Currently supported:
+
+* A zero-initialized accumulator adding each integer in an iterable.
+* A zero-initialized accumulator adding `len(item)` for each string.
+* A loop returning true on the first substring match, otherwise false
+  (arguments in order: text, needles).
+
+Example:
+
+```python
+<OPTIMIZE native=True>
+def count_chars(values: list[str]) -> int {
+    total = 0
+    for item in values {
+        total += len(item)
+    }
+    return total
+}
+```
+
+The compiler retains the original function and emits guarded dispatch to
+ahead-of-time compiled C kernels shipped in the REPY native extension.
+No compiler or subprocess is invoked on application startup. It is not
+arbitrary function-to-C code generation. Unsupported source shapes fail
+compilation rather than silently promising a speedup.
+
+Exact built-in lists/tuples, strings and integers are optimized. Subclasses,
+iterators, overflow, keyword arguments, tracing/profiling and overridden len
+use the original Python function. Arithmetic never wraps or coerces integers.
+The C kernels hold the GIL and use no user callbacks. Fast-path work is bounded to 32,768 items and an estimated 8 Mi code-point search budget; larger workloads fall back to interruptible Python. Active Python monitoring also falls back. REPY_PURE_PYTHON=1 or a
+missing extension uses the original function. Opt-in wrappers change function
+introspection and do not promise identical tracing/timing. Do not use this
+as a substitute for authorization or billing correctness tests.
+
+Do not combine native=True with other OPTIMIZE options or decorators.
+
+The GIL stays held for short, bounded kernels over borrowed references from mutable Python lists. Releasing it mid-scan would permit concurrent list mutation and unsafe borrowed-pointer access. Pending signals are checked before and after bounded fast paths, not while borrowing objects; larger workloads use the original Python implementation.

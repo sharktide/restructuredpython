@@ -34,4 +34,4 @@ jobs:
           PYTHONMALLOC: malloc
         run: |
           export LD_PRELOAD="$(gcc -print-file-name=libasan.so)"
-          python -m unittest discover -s tests -p 'test_native.py' -v
+          python -m unittest discover -s tests -p 'test_native*.py' -v

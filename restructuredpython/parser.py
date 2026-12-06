@@ -19,6 +19,7 @@ import re
 import token
 import tokenize
 from .check_syntax import check_syntax
+from .native_compiler import native_options, native_marker, lower_native
 from .unroll import DEFAULT_MAX_UNROLL, validate_max_unroll, directive_unroll, marker_name, expand_unroll
 
 def wrap_loops_for_optimization(code, loop_lines):
@@ -512,6 +513,8 @@ def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL):
     loop_lines = set()
     unroll_marker = marker_name(code)
     has_unroll = False
+    native_tag = native_marker(code)
+    has_native = False
     for number, (line, mask, comment, continued) in enumerate(_source_lines(code), 1):
         stripped = mask.strip()
         if not continued and depth == 0:
@@ -530,18 +533,25 @@ def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL):
                     decorator = "optimize_function"
                 else:
                     raise SyntaxError(f"OPTIMIZE must precede a loop or function at line {number}")
-                factor, profile, gct = directive_unroll(pending, max_unroll)
-                if factor > 1:
-                    if decorator != "optimize_loop":
-                        raise SyntaxError("unroll applies only to loops")
-                    modified.append(f"{indent}{unroll_marker}({factor}, {profile}, {gct})")
-                    has_unroll = True
+                if native_options(pending):
+                    if decorator != "optimize_function":
+                        raise SyntaxError("native=True applies only to functions")
+                    modified.append(f"{indent}@{native_tag}")
+                    has_native = True
+                    pending = None
                 else:
-                    imports.add(decorator)
-                    if decorator == "optimize_loop":
-                        loop_lines.add(len(modified))
-                    modified.append(f"{indent}@{decorator}({pending})")
-                pending = None
+                    factor, profile, gct = directive_unroll(pending, max_unroll)
+                    if factor > 1:
+                        if decorator != "optimize_loop":
+                            raise SyntaxError("unroll applies only to loops")
+                        modified.append(f"{indent}{unroll_marker}({factor}, {profile}, {gct})")
+                        has_unroll = True
+                    else:
+                        imports.add(decorator)
+                        if decorator == "optimize_loop":
+                            loop_lines.add(len(modified))
+                        modified.append(f"{indent}@{decorator}({pending})")
+                    pending = None
             if _is_block_open(mask, line):
                 brace = mask.rfind("{")
                 header = line[:brace] + ":" + line[brace + 1:]
@@ -585,4 +595,6 @@ def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL):
         result = "\n".join(lines)
     else:
         result = "\n".join(modified)
-    return expand_unroll(result, unroll_marker) if has_unroll else result
+    if has_unroll:
+        result = expand_unroll(result, unroll_marker)
+    return lower_native(result, native_tag) if has_native else result

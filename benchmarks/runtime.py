@@ -1,0 +1,101 @@
+"""Synthetic gateway-like runtime workloads. No network or customer data."""
+import argparse
+import json
+import random
+import statistics
+import timeit
+import warnings
+
+import restructuredpython as repy
+
+REPY = """
+<OPTIMIZE native=True>
+def count_chars(messages: list[str]) -> int {
+    total = 0
+    for message in messages {
+        total += len(message)
+    }
+    return total
+}
+<OPTIMIZE native=True>
+def contains_keyword(text: str, keywords: list[str]) -> bool {
+    for keyword in keywords {
+        if keyword in text {
+            return True
+        }
+    }
+    return False
+}
+<OPTIMIZE native=True>
+def total_usage(tokens: list[int]) -> int {
+    total = 0
+    for count in tokens {
+        total += count
+    }
+    return total
+}
+"""
+
+
+def baseline_chars(messages):
+    total = 0
+    for message in messages:
+        total += len(message)
+    return total
+
+
+def baseline_keywords(text, keywords):
+    for keyword in keywords:
+        if keyword in text:
+            return True
+    return False
+
+
+def baseline_usage(tokens):
+    total = 0
+    for count in tokens:
+        total += count
+    return total
+
+
+def workloads():
+    rng = random.Random(42)
+    messages = ["synthetic prompt 😀 你好 " * rng.randrange(1, 20) for _ in range(4096)]
+    tokens = [rng.randrange(1, 16000) for _ in messages]
+    prompt = "synthetic query text " * 40 + "target"
+    keywords = [f"keyword_{i}" for i in range(200)] + ["target"]
+    return [
+        ("message_character_reduction", baseline_chars, "count_chars", (messages,)),
+        ("routing_keyword_scan", baseline_keywords, "contains_keyword", (prompt, keywords)),
+        ("integer_usage_aggregation", baseline_usage, "total_usage", (tokens,)),
+    ]
+
+
+def benchmark(*, repeat=7, number=200):
+    if not 1 <= repeat <= 30 or not 1 <= number <= 100000:
+        raise ValueError("repeat and number outside supported limits")
+    namespace = {}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        exec(repy.parse(REPY), namespace)
+    results = []
+    for name, baseline, function, args in workloads():
+        optimized = namespace[function]
+        assert optimized(*args) == baseline(*args), name
+        original = statistics.median(timeit.repeat(lambda: baseline(*args), repeat=repeat, number=number)) / number
+        native = statistics.median(timeit.repeat(lambda: optimized(*args), repeat=repeat, number=number)) / number
+        results.append({"workload": name, "python_seconds": original, "repy_seconds": native,
+                        "speedup": original / native, "native_dispatch": hasattr(optimized, "__repy_native_kernel__")})
+    return results
+
+
+def main():
+    cli = argparse.ArgumentParser()
+    cli.add_argument("--repeat", type=int, default=7)
+    cli.add_argument("--number", type=int, default=200)
+    args = cli.parse_args()
+    print(json.dumps(benchmark(repeat=args.repeat, number=args.number), indent=2))
+
+
+if __name__ == "__main__":
+    main()
