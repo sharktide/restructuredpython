@@ -397,6 +397,58 @@ _STATEMENT_PREFIX = re.compile(r"\s*(?:return|yield(?:\s+from)?|assert|raise|if|
 _FOR_PREFIX = re.compile(r"\s*(?:async\s+)?for\b")
 
 
+def _apply_pipeline(value, callable_expr):
+    """An explicit ? argument inserts the piped expression exactly once."""
+    # Use the source lexer, not raw replacement: ? in strings is data.
+    mask, _, _, _ = _lex_source_line([callable_expr], 0, None, None)
+    positions = [i for i, char in enumerate(mask) if char == "?"]
+    if not positions:
+        return f"{callable_expr}({value})"
+    if len(positions) != 1:
+        raise SyntaxError("A pipeline call requires exactly one ? placeholder")
+    position = positions[0]
+    marker = marker_name(callable_expr)
+    marked = callable_expr[:position] + marker + callable_expr[position + 1:]
+    try:
+        call = ast.parse(marked, mode="eval").body
+    except SyntaxError as error:
+        raise SyntaxError("Invalid pipeline placeholder call") from error
+    if not isinstance(call, ast.Call):
+        raise SyntaxError("Pipeline placeholder must be a direct call argument")
+    candidates = [*call.args, *(kw.value for kw in call.keywords if kw.arg is not None)]
+    if not any(isinstance(arg, ast.Name) and arg.id == marker for arg in candidates):
+        raise SyntaxError("Pipeline placeholder must be a direct positional or keyword argument")
+    return callable_expr[:position] + "(" + value + ")" + callable_expr[position + 1:]
+
+
+def _coalesce_segment(text, mask):
+    """Lower a None-only expression with a simple-name left operand."""
+    depth = 0
+    positions = []
+    for i, char in enumerate(mask):
+        if char in _PAIRS:
+            depth += 1
+        elif char in _PAIRS.values():
+            depth -= 1
+        elif depth == 0 and mask[i:i + 2] == "??" and mask[i + 2:i + 3] != "=":
+            positions.append(i)
+    if not positions:
+        return text
+    if len(positions) > 1:
+        raise SyntaxError("Chain ?? expressions using parentheses")
+    p = positions[0]
+    left = text[:p].strip()
+    right = text[p + 2:].strip()
+    # A deliberately narrow grammar avoids generated temporary bindings and
+    # lambda scope changes (notably in classes, comprehensions and async code).
+    if not left.isidentifier() or keyword.iskeyword(left) or not right:
+        raise SyntaxError("?? requires a simple name on the left and an expression on the right")
+    ast.parse(right, mode="eval")
+    lead = text[:len(text) - len(text.lstrip())]
+    tail = text[len(text.rstrip()):]
+    return f"{lead}({left} if {left} is not None else ({right})){tail}"
+
+
 def _lower_segment(text, mask, *, statement=False):
     """Lower a pipeline in one expression or statement segment."""
     pipes, assignment = _pipeline_positions(mask)
@@ -429,7 +481,7 @@ def _lower_segment(text, mask, *, statement=False):
     # Parenthesize callable expressions only when needed (e.g. lambdas).
     value = parts[0]
     for callable_expr in parts[1:]:
-        value = f"{callable_expr}({value})"
+        value = _apply_pipeline(value, callable_expr)
     prefix = text[:start]
     if assignment is not None:
         prefix = prefix.rstrip() + " "
@@ -443,7 +495,7 @@ def _lower_group(text, mask, *, statement=False, nesting=0):
     call arguments, collection elements, dict values, slices and statements.
     Strings and comments are already masked by the lexical scanner.
     """
-    if "|>" not in mask:
+    if "|>" not in mask and "??" not in mask:
         return text
     if nesting >= 200:
         raise SyntaxError("Pipeline nesting exceeds maximum depth (200)")
@@ -461,9 +513,11 @@ def _lower_group(text, mask, *, statement=False, nesting=0):
     # Preserve their opening/closing delimiters and the outer source text.
     for opening, closing in reversed(groups):
         inner_mask = mask[opening + 1:closing]
-        if "|>" not in inner_mask:
+        if "|>" not in inner_mask and "??" not in inner_mask:
             continue
         inner = _lower_group(text[opening + 1:closing], inner_mask, nesting=nesting + 1)
+        if "??" in inner_mask and "??=" not in inner_mask:
+            inner = _coalesce_segment(inner, _lex_source_line([inner], 0, None, None)[0])
         text = text[:opening + 1] + inner + text[closing:]
         mask = mask[:opening + 1] + " " * len(inner) + mask[closing:]
 
@@ -496,9 +550,10 @@ def _lower_group(text, mask, *, statement=False, nesting=0):
 
 def _chain_pipeline(line, mask, comment):
     """Lower pipelines in headers, expressions and nested bracket groups."""
-    if "|>" not in mask:
+    if "|>" not in mask and "??" not in mask:
         return line
-    return _lower_group(line[:comment], mask[:comment], statement=True) + line[comment:]
+    result = _lower_group(line[:comment], mask[:comment], statement=True)
+    return result + line[comment:]
 
 
 
