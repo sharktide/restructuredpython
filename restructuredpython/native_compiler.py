@@ -63,6 +63,42 @@ def _body(fn):
     return body
 
 
+def _recognize_fused_fields(body, parameter):
+    """Fuse two independent, exact-integer record reductions under guards."""
+    if len(body) != 5 or not isinstance(body[-1], ast.Return):
+        return None
+    if isinstance(body[1], ast.For):
+        init_a, loop_a, init_b, loop_b, ret = body
+    else:
+        init_a, init_b, loop_a, loop_b, ret = body
+    accumulators = []
+    for init in (init_a, init_b):
+        if (not isinstance(init, ast.Assign) or len(init.targets) != 1
+                or not isinstance(init.targets[0], ast.Name) or not _constant(init.value, 0)):
+            return None
+        accumulators.append(init.targets[0].id)
+    if len(set([parameter, *accumulators])) != 3:
+        return None
+    if (not isinstance(ret.value, ast.Tuple) or len(ret.value.elts) != 2
+            or not all(_name(node, name) for node, name in zip(ret.value.elts, accumulators))):
+        return None
+    fields = []
+    for loop, accumulator in zip((loop_a, loop_b), accumulators):
+        if (not isinstance(loop, ast.For) or not isinstance(loop.target, ast.Name)
+                or loop.target.id in {parameter, *accumulators} or not _name(loop.iter, parameter)
+                or loop.orelse or len(loop.body) != 1):
+            return None
+        update = loop.body[0]
+        if (not isinstance(update, ast.AugAssign) or not _name(update.target, accumulator)
+                or not isinstance(update.op, ast.Add)):
+            return None
+        field = _record_field(update.value, loop.target.id)
+        if type(field) is not str:
+            return None
+        fields.append(field)
+    return ("sum_field_pair_ints", tuple(fields))
+
+
 def recognize(fn):
     """Return a kernel ID for a structurally identical supported function."""
     args = fn.args
@@ -72,6 +108,10 @@ def recognize(fn):
         return None
     names = [arg.arg for arg in args.args]
     body = _body(fn)
+    if len(names) == 1:
+        fused = _recognize_fused_fields(body, names[0])
+        if fused is not None:
+            return fused
     if len(names) == 1 and len(body) == 3:
         init, loop, ret = body
         if (isinstance(init, ast.Assign) and len(init.targets) == 1
@@ -170,7 +210,7 @@ def _valid_kernel_arguments(args):
         return False
     if args[0].value in {"sum_lengths", "sum_ints", "contains_any"}:
         return len(args) == 1
-    return (args[0].value in {"sum_field_lengths", "sum_field_ints"} and len(args) == 2
+    return (args[0].value in {"sum_field_lengths", "sum_field_ints", "sum_field_pair_ints"} and len(args) == 2
             and ((isinstance(args[1], ast.Constant) and _valid_record_field(args[1].value))
                  or (isinstance(args[1], ast.Tuple)
                      and all(isinstance(key, ast.Constant) for key in args[1].elts)
