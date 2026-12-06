@@ -93,3 +93,39 @@ class AOTTests(unittest.TestCase):
         paths = build_module(self.source, dest, module="pkg.demo", python_only=True, overlay=True)
         self.assertEqual(paths, [dest / "pkg" / "demo.py"])
         self.assertFalse((dest / "pkg" / "__init__.py").exists())
+
+
+    def test_python_input_preserved_byte_for_byte(self):
+        source = self.root / "plain.py"
+        payload = b"# coding: latin-1\r\nvalue = 'caf\xe9'\r\nanswer = 2 + 3\r\n"
+        source.write_bytes(payload)
+        # Existing REPY config does not silently optimize a Python input.
+        (self.root / "repyconfig.toml").write_text("[config]\noptimization = 3\n", encoding="utf-8")
+        paths = build_module(source, self.root / "plain-out", python_only=True)
+        self.assertEqual(paths[0].read_bytes(), payload)
+        self.assertEqual(source.read_bytes(), payload)
+        paths = build_module(source, self.root / "optimized-out", python_only=True, optimization=2)
+        data = paths[0].read_bytes()
+        self.assertIn(b"answer = 5", data)
+        ns = {}
+        exec(compile(data, str(source), "exec"), ns)
+        self.assertEqual(ns["value"], "caf\u00e9")
+        self.assertEqual(source.read_bytes(), payload)
+
+    def test_python_input_does_not_accept_repy_syntax(self):
+        source = self.root / "plain.py"
+        source.write_text("if True {\n    pass\n}\n", encoding="utf-8")
+        with self.assertRaises(SyntaxError):
+            build_module(source, self.root / "out", python_only=True)
+        self.assertFalse((self.root / "out").exists())
+
+    @unittest.skipUnless(os.getenv("REPY_TEST_AOT") == "1", "AOT compiler CI only")
+    def test_compile_existing_python_without_renaming(self):
+        source = self.root / "demo.py"
+        payload = b"# coding: utf-8\n\ndef count(values):\n    return sum(map(len, values))\n"
+        source.write_bytes(payload)
+        dest = self.root / "python-native"
+        artifacts = build_module(source, dest)
+        self.assertEqual(self.run_module(dest)[:2], [3, 3])
+        self.assertEqual(artifacts[0].read_bytes(), payload)
+        self.assertEqual(source.read_bytes(), payload)

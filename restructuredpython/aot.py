@@ -4,15 +4,18 @@ Cython is an optional build-time backend. Runtime imports never build code.
 The generated Python is retained next to the platform-specific extension.
 """
 import argparse
+import io
 import importlib.machinery
 import keyword
 import os
 import shutil
 import sys
 import tempfile
+import tokenize
 from pathlib import Path
 
 from .restructuredpython import parse
+from .optimizer import optimize_python, validate_optimization
 
 
 def _module_parts(name):
@@ -59,15 +62,36 @@ def _build_extension(module, source, build, output, typed):
     return binary
 
 
-def build_module(filename, output_dir, *, module=None, typed=False, python_only=False, overlay=False):
+def _generated_bytes(source, optimization):
+    if source.suffix.lower() == ".repy":
+        generated = parse(source.read_text(encoding="utf-8-sig"), filename=source,
+                          optimization=optimization)
+        data = generated.encode("utf-8")
+    else:
+        # Ordinary Python is not passed through the REPY parser. Preserve the
+        # original encoding, BOM, comments, newline style and source bytes.
+        data = source.read_bytes()
+        if optimization is not None and validate_optimization(optimization) != 0:
+            encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
+            original = data.decode(encoding)
+            result = optimize_python(original, optimization)
+            if result.passes:
+                # ast.unparse removes encoding cookies; generated source is UTF-8.
+                data = result.source.encode("utf-8")
+    compile(data, str(source), "exec")
+    return data
+
+
+def build_module(filename, output_dir, *, module=None, typed=False, python_only=False,
+                 overlay=False, optimization=None):
     """Build one trusted source into a new output directory; return artifact paths.
 
     The destination must not exist. Build in a sibling temporary directory,
     so failed compilation never replaces an existing application artifact.
     """
     source = Path(filename).resolve()
-    if source.suffix.lower() != ".repy" or not source.is_file():
-        raise ValueError("Expected a regular .repy source file")
+    if source.suffix.lower() not in {".repy", ".py"} or not source.is_file():
+        raise ValueError("Expected a regular .repy or .py source file")
     module = source.stem if module is None else module
     parts = _module_parts(module)
     if len(parts) > 1 and not overlay:
@@ -77,15 +101,14 @@ def build_module(filename, output_dir, *, module=None, typed=False, python_only=
         raise FileExistsError(f"Output directory already exists: {destination}")
     if not destination.parent.is_dir():
         raise ValueError("Output directory parent must already exist")
-    generated = parse(source.read_text(encoding="utf-8-sig"), filename=source)
-    compile(generated, str(source), "exec")
+    generated = _generated_bytes(source, optimization)
     relative = Path(*parts).with_suffix(".py")
     with tempfile.TemporaryDirectory(prefix=".repy-aot-", dir=destination.parent) as temp:
         staging = Path(temp)
         output = staging / "output"
         fallback = output / relative
         fallback.parent.mkdir(parents=True)
-        fallback.write_text(generated, encoding="utf-8")
+        fallback.write_bytes(generated)
         artifacts = [relative]
         if not python_only:
             build = staging / "build"
@@ -109,17 +132,20 @@ def build_module(filename, output_dir, *, module=None, typed=False, python_only=
 
 
 def main(argv=None):
-    cli = argparse.ArgumentParser(prog="repy-aot", description="Build trusted REPY modules ahead of time.")
+    cli = argparse.ArgumentParser(prog="repy-aot", description="Build trusted REPY or Python modules ahead of time.")
     cli.add_argument("filename")
     cli.add_argument("--output-dir", required=True, help="A new output directory")
     cli.add_argument("--module", help="Dotted Python import name (default: source stem)")
     cli.add_argument("--overlay", action="store_true", help="Emit a dotted module for overlay into an existing package tree")
+    cli.add_argument("-O", "--optimization", type=int, choices=range(4),
+                     help="Explicit AST optimization level; Python defaults to O0")
     cli.add_argument("--typed", action="store_true", help="Opt into Cython annotation typing (may change semantics)")
     cli.add_argument("--python-only", action="store_true", help="Emit just the generated Python fallback")
     args = cli.parse_args(argv)
     try:
         files = build_module(args.filename, args.output_dir, module=args.module,
-                             typed=args.typed, python_only=args.python_only, overlay=args.overlay)
+                             typed=args.typed, python_only=args.python_only, overlay=args.overlay,
+                             optimization=args.optimization)
     except Exception as error:
         print(f"repy-aot: {error}", file=sys.stderr)
         return 1

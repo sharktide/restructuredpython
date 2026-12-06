@@ -34,3 +34,12 @@ Cython's shadow runtime. Benchmark and compare behavior before deployment.
 
 See [Cython pure Python mode](https://cython.readthedocs.io/en/latest/src/tutorial/pure.html)
 and [setuptools compilation](https://cython.readthedocs.io/en/latest/src/userguide/compilation_setuptools.html).
+
+## Incremental adoption in existing Python projects
+
+```bash
+repy-aot src/helper/keywords.py --module helper.keywords --overlay --output-dir build-keywords
+repy-aot processing.py --output-dir build-processing -O2
+```
+
+Existing `.py` inputs never pass through the REPY syntax parser, never read REPY project optimization settings, and preserve original source bytes as the fallback unless you explicitly select a nonzero `-O` level and a transformation fires. The original input is not overwritten. Native Cython compilation is itself opt-in; it can differ in introspection and unsupported Python constructs, so run application-level compatibility tests before deployment. For `.repy` inputs, `-O` overrides the project's optimization level as usual.
