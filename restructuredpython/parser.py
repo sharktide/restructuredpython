@@ -20,6 +20,7 @@ import re
 import token
 import tokenize
 from .check_syntax import check_syntax
+from .constexpr import CompileTimeContext
 from .native_compiler import native_options, native_marker, lower_native
 from .unroll import DEFAULT_MAX_UNROLL, validate_max_unroll, directive_unroll, marker_name, expand_unroll
 
@@ -644,6 +645,7 @@ def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL):
     has_unroll = False
     native_tag = native_marker(code)
     has_native = False
+    compile_time = CompileTimeContext() if ('const ' in code or 'constexpr ' in code or 'const\t' in code or 'constexpr\t' in code) else None
     for number, (line, mask, comment, continued) in enumerate(_source_lines(code), 1):
         stripped = mask.strip()
         if not continued and depth == 0:
@@ -681,6 +683,11 @@ def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL):
                             loop_lines.add(len(modified))
                         modified.append(f"{indent}@{decorator}({pending})")
                     pending = None
+            if compile_time is not None:
+                declaration = compile_time.lower(line, mask, comment, bool(blocks))
+                if declaration is not None:
+                    modified.append(declaration)
+                    continue
             unless = _lower_unless(line, mask, comment)
             if unless is not None:
                 if mask[:comment].rstrip().endswith("{"):
