@@ -15,6 +15,7 @@
 """reStructuredPython compiler and runtime API."""
 from .check_syntax import check_syntax
 from .parser import parse_repython
+from .optimizer import optimize_python
 from .restructuredpython import (
     __version__, compile_file, compile_header_file, compile_project,
     launch, main, parse, process_includes, run_file,
@@ -23,5 +24,5 @@ from .restructuredpython import (
 __all__ = [
     "__version__", "check_syntax", "compile_file", "compile_header_file",
     "compile_project", "launch", "main", "parse", "parse_repython",
-    "process_includes", "run_file",
+    "process_includes", "run_file", "optimize_python",
 ]

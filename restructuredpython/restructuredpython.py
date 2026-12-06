@@ -25,6 +25,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from .parser import parse_repython, split_includes
+from .optimizer import optimize_python, validate_optimization
 from .unroll import DEFAULT_MAX_UNROLL, validate_max_unroll
 from .tempload import execute_code_temporarily
 
@@ -46,17 +47,26 @@ def _source_root(directory):
     return directory
 
 
-def _configured_unroll(root, override):
-    if override is not None:
-        return validate_max_unroll(override)
+def _config_table(root):
     config_path = root / "repyconfig.toml"
     if not config_path.is_file():
-        return DEFAULT_MAX_UNROLL
+        return {}
     with config_path.open("rb") as file:
         config = tomllib.load(file).get("config", {})
     if not isinstance(config, dict):
         raise ValueError("[config] must be a TOML table")
-    return validate_max_unroll(config.get("max_unroll", DEFAULT_MAX_UNROLL))
+    return config
+
+
+def _configured_optimization(root, override):
+    return validate_optimization(_config_table(root).get("optimization", 0)
+                                 if override is None else override)
+
+
+def _configured_unroll(root, override):
+    if override is not None:
+        return validate_max_unroll(override)
+    return validate_max_unroll(_config_table(root).get("max_unroll", DEFAULT_MAX_UNROLL))
 
 
 def _read_source(path):
@@ -96,7 +106,8 @@ def _expand_header(path, mode, stack, seen, root, max_unroll):
     headers, body = _process_includes(_read_source(path), path.parent, mode,
                                       (*stack, path), seen, root, max_unroll)
     seen.add(path)
-    return headers + parse_repython(body, mode, max_unroll=max_unroll) + "\n"
+    generated = headers + parse_repython(body, mode, max_unroll=max_unroll)
+    return optimize_python(generated, _configured_optimization(root, optimization)).source + "\n"
 
 
 def _process_includes(code, directory, mode, stack, seen, root, max_unroll):
@@ -134,7 +145,7 @@ def process_includes(code, input_file=".", mode="classic", *, include_root=None,
 
 
 def parse(source_code, *, filename=".", mode="classic", include_root=None,
-          max_unroll=None):
+          max_unroll=None, optimization=None):
     """Transpile text without executing it; includes are confined to the source root."""
     directory = Path.cwd().resolve() if str(filename) == "." else Path(filename).resolve().parent
     root = Path(include_root).resolve() if include_root is not None else _source_root(directory)
@@ -159,11 +170,11 @@ def _output_path(source, output=None):
     return target
 
 
-def _generate(source, *, include_root=None, mode="classic", max_unroll=None):
+def _generate(source, *, include_root=None, mode="classic", max_unroll=None, optimization=None):
     if source.suffix.lower() != ".repy":
         raise ValueError(f"Expected a .repy source file: {source}")
     code = parse(_read_source(source), filename=source, mode=mode, include_root=include_root,
-                 max_unroll=max_unroll)
+                 max_unroll=max_unroll, optimization=optimization)
     compiled = compile(code, str(source), "exec")
     return code, compiled
 
@@ -242,17 +253,17 @@ def _write_outputs(outputs):
 
 
 def compile_file(filename, output=None, *, check=False, include_root=None,
-                 max_unroll=None):
+                 max_unroll=None, optimization=None):
     """Validate and compile a .repy file, returning the output path."""
     source = Path(filename)
     target = _output_path(source, output)
-    code, _ = _generate(source, include_root=include_root, max_unroll=max_unroll)
+    code, _ = _generate(source, include_root=include_root, max_unroll=max_unroll, optimization=optimization)
     if not check:
         _write_outputs([(target, code)])
     return target
 
 
-def compile_project(filename, *, mode=None, check=False, max_unroll=None):
+def compile_project(filename, *, mode=None, check=False, max_unroll=None, optimization=None):
     """Compile sources relative to the directory containing the config."""
     config_path = Path(filename).resolve()
     with config_path.open("rb") as file:
@@ -269,6 +280,7 @@ def compile_project(filename, *, mode=None, check=False, max_unroll=None):
         raise ValueError("config.compile must be 'all'")
     max_unroll = validate_max_unroll(config.get("max_unroll", DEFAULT_MAX_UNROLL)
                                      if max_unroll is None else max_unroll)
+    optimization = validate_optimization(config.get("optimization", 0) if optimization is None else optimization)
     root = config_path.parent
     patterns = config.get("exclude", [])
     if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
@@ -297,7 +309,7 @@ def compile_project(filename, *, mode=None, check=False, max_unroll=None):
         seen[key] = source
         pairs.append((source, target))
     # Compile each source once and stage every result before replacing any output.
-    outputs = [(target, _generate(source, include_root=root, max_unroll=max_unroll)[0])
+    outputs = [(target, _generate(source, include_root=root, max_unroll=max_unroll, optimization=optimization)[0])
                for source, target in pairs]
     if not check:
         _write_outputs(outputs)
@@ -306,15 +318,15 @@ def compile_project(filename, *, mode=None, check=False, max_unroll=None):
             for target, _ in outputs]
 
 
-def _prepare_run(filename, max_unroll=None):
+def _prepare_run(filename, max_unroll=None, optimization=None):
     source = Path(filename).resolve()
-    _, compiled = _generate(source, mode="launch", max_unroll=max_unroll)
+    _, compiled = _generate(source, mode="launch", max_unroll=max_unroll, optimization=optimization)
     return source, compiled
 
 
-def run_file(filename, args=(), *, max_unroll=None):
+def run_file(filename, args=(), *, max_unroll=None, optimization=None):
     """Run trusted code in a fresh main namespace (not a security sandbox)."""
-    source, compiled = _prepare_run(filename, max_unroll)
+    source, compiled = _prepare_run(filename, max_unroll, optimization)
     execute_code_temporarily(compiled, source, args)
 
 
@@ -337,9 +349,9 @@ def _report_error(error):
     return 1
 
 
-def _launch_cli(filename, args=(), *, max_unroll=None):
+def _launch_cli(filename, args=(), *, max_unroll=None, optimization=None):
     try:
-        source, compiled = _prepare_run(filename, max_unroll)
+        source, compiled = _prepare_run(filename, max_unroll, optimization)
     except (OSError, SyntaxError, ValueError, RuntimeError) as error:
         return _report_error(error)
     # Keep user-script tracebacks separate from compiler diagnostics.
@@ -352,6 +364,7 @@ def main(argv=None):
     _configure_windows_stdio()
     parser = argparse.ArgumentParser(prog="repy", description="Compile REPY to Python.")
     _version_option(parser)
+    parser.add_argument("-O", "--optimization", type=int, choices=range(4), help="Compiler optimization level (default 0)")
     parser.add_argument("filename", help="A .repy file or repyconfig.toml")
     parser.add_argument("--max-unroll", type=int, help="Maximum explicit loop unroll factor (default 128)")
     parser.add_argument("-o", "--output", help="Output path for a single source")
@@ -363,17 +376,17 @@ def main(argv=None):
     if args.launch:
         if args.output or args.check or args.mode:
             parser.error("--launch cannot be combined with --output, --check or --mode")
-        return _launch_cli(args.filename, max_unroll=args.max_unroll)
+        return _launch_cli(args.filename, max_unroll=args.max_unroll, optimization=args.optimization)
     try:
         if Path(args.filename).name == "repyconfig.toml":
             if args.output:
                 parser.error("--output is only supported for single-file compilation")
-            outputs = compile_project(args.filename, mode=args.mode, check=args.check, max_unroll=args.max_unroll)
+            outputs = compile_project(args.filename, mode=args.mode, check=args.check, max_unroll=args.max_unroll, optimization=args.optimization)
         else:
             if args.mode:
                 parser.error("--mode requires repyconfig.toml")
             outputs = [compile_file(args.filename, args.output, check=args.check,
-                                    max_unroll=args.max_unroll)]
+                                    max_unroll=args.max_unroll, optimization=args.optimization)]
         if not args.quiet:
             action = "Checked" if args.check else "Compiled"
             for output in outputs:
@@ -388,11 +401,12 @@ def launch(argv=None):
     _configure_windows_stdio()
     parser = argparse.ArgumentParser(prog="repycl", description="Run a REPY script.")
     _version_option(parser)
+    parser.add_argument("-O", "--optimization", type=int, choices=range(4), help="Compiler optimization level (default 0)")
     parser.add_argument("--max-unroll", type=int, default=None)
     parser.add_argument("filename")
     parser.add_argument("args", nargs=argparse.REMAINDER, help="Arguments for the script")
     args = parser.parse_args(argv)
-    return _launch_cli(args.filename, args.args, max_unroll=args.max_unroll)
+    return _launch_cli(args.filename, args.args, max_unroll=args.max_unroll, optimization=args.optimization)
 
 
 if __name__ == "__main__":
