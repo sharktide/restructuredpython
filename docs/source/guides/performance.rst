@@ -83,3 +83,6 @@ Reports contain relative filenames, function names and timings, not arguments.
    native-runtime
    aot
    profiling
+   concurrency
+   incremental-output
+   source-maps

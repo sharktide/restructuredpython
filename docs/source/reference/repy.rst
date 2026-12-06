@@ -17,6 +17,7 @@ Options:
 * ``-o / --output``: specify the output path for one source.
 * ``--max-unroll N``: override the explicit loop unroll factor limit (default 128, ceiling 4096).
 * ``-O / --optimization``: select optimization level 0–3 (default 0).
+* ``--incremental / --no-incremental``: skip writes to byte-identical generated files (opt-in).
 * ``--check``: validate generated Python without writing files.
 * ``-q / --quiet``: suppress success output.
 * ``-m / --mode``: select a named project configuration.

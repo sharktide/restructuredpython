@@ -55,3 +55,13 @@ None-only assignment preserves falsey values and evaluates the right side
 lazily. Its left side must be an existing simple name.
 
 See the language feature reference and performance guide for details.
+
+Expression conveniences
+-----------------------
+
+.. code-block:: repy
+
+   timeout = (configured_timeout ?? 30)
+   text |> str.replace(?, "old", "new")
+
+See :doc:`Features/expressions` for evaluation order and supported contexts.

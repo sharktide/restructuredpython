@@ -17,3 +17,4 @@ Each of these pages will describe one feature of the reStructuredPython **syntax
    headers
    OPTIMIZE
    convenience-syntax
+   expressions
