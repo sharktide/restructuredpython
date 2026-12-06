@@ -12,22 +12,39 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from .cload import lib, optimize_function, optimize_loop
-from textformat import bcolors
-import tempfile
-import os
+"""Execute compiled code in a fresh main module."""
+import sys
+from pathlib import Path
+from threading import RLock
+from types import CodeType, ModuleType
 
-exec_globals = {
-    "__name__": "__main__"
-}
+_RUN_LOCK = RLock()
 
 
-def execute_code_temporarily(code):
-    """Executes the compiled python code"""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        temp_file_path = os.path.join(tmpdir, "_runtime.rpyt")
-        lib.write_file(temp_file_path, code)
+def execute_code_temporarily(code, filename="<repy>", args=()):
+    """Execute with script argv and sibling imports; restore interpreter state.
+
+    Serialize REPY runs, including nested calls on the same thread. Unrelated
+    threads still share process-global state; this is not a security sandbox.
+    """
+    filename = str(filename)
+    compiled = code if isinstance(code, CodeType) else compile(code, filename, "exec")
+    module = ModuleType("__main__")
+    module.__file__ = filename
+    module.__package__ = None
+    with _RUN_LOCK:
+        old_main = sys.modules.get("__main__")
+        old_argv = sys.argv
+        old_path = sys.path
         try:
-            exec(open(temp_file_path).read(), exec_globals)
-        except Exception as e:
-            print(f"{bcolors.FAIL}Error during execution: {e}")
+            sys.modules["__main__"] = module
+            sys.argv = [filename, *args]
+            sys.path = [str(Path(filename).resolve().parent), *old_path]
+            exec(compiled, module.__dict__)
+        finally:
+            sys.argv = old_argv
+            sys.path = old_path
+            if old_main is None:
+                sys.modules.pop("__main__", None)
+            else:
+                sys.modules["__main__"] = old_main

@@ -2,47 +2,70 @@ name: Pull Request
 
 on:
   pull_request:
-    types:
-      - opened
-      - synchronize
-      - reopened
-    paths-ignore:
-      - 'docs/**'
-      - '.github/**'
-      - '.gitattributes'
-      - '.gitignore'
-      - 'README.md'
+  push:
+    branches: [main]
 
 permissions:
-  issues: write
-  pull-requests: write
+  contents: read
 
 jobs:
+  Test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.11", "3.12", "3.13", "3.14"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -e .
+      - name: Test native compiler
+        env:
+          REPY_REQUIRE_NATIVE: '1'
+        run: python -m unittest discover -s tests -v
+      - name: Test Python fallback
+        env:
+          REPY_PURE_PYTHON: '1'
+        run: python -m unittest discover -s tests -v
+      - run: python -m compileall -q restructuredpython
+      - name: Benchmark compiler (report only)
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
+        run: python benchmarks/compiler.py --blocks 5000 --repeat 5
   Build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
-
-      - name: Install cibuildwheel
-        run: python -m pip install --upgrade pip setuptools wheel toml build
-
-      - name: Build wheels
-        run: python -m build --sdist
-
+        with:
+          python-version: "3.11"
+      - run: python -m pip install build twine
+      - run: python -m build
+      - run: python -m twine check dist/*
+      - name: Test installed wheel outside checkout
+        shell: bash
+        run: |
+          python -m pip install dist/*.whl
+          cd "${RUNNER_TEMP}"
+          repy --version
+          repycl --version
+          python -c "import restructuredpython as r; from restructuredpython.api import libio; from restructuredpython.predefined.subinterpreter import optimize_function; from restructuredpython.parser import NATIVE_AVAILABLE; assert NATIVE_AVAILABLE; assert 'def timer' in r.parse(\"include 'decorators.timer'\")"
       - uses: actions/upload-artifact@v4
         with:
-          name: sdist
+          name: distributions
           path: dist/*
-      
-      - name: Comment on PR with artifact link
-        if: github.event_name == 'pull_request'
-        uses: peter-evans/create-or-update-comment@v4
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          issue-number: ${{ github.event.pull_request.number }}
-          body: |
-            ### We successfully built a source distribution!
-            You can [download it from the workflow run](https://github.com/sharktide/restructuredpython/actions/runs/${{ github.run_id }})
-            This will be avalible for 90 days.
+  required:
+    name: All required tests pass
+    if: always()
+    needs: [Test, Build]
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          test "${{ needs.Test.result }}" = success
+          test "${{ needs.Build.result }}" = success

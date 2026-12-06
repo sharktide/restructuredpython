@@ -6,30 +6,29 @@ build-backend = "setuptools.build_meta"
 name = "restructuredpython"
 version = "2.6.0"
 requires-python = ">= 3.11"
-description = "A superset of Python with many new features, including full JS integration, multiline comments, header files, and optional curly brackets around control statements"
+description = "A Python source transpiler with brace blocks, pipelines, multiline comments and reusable headers"
 authors = [{name = "Rihaan Meher", email = "meherrihaan@gmail.com"}]
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
 readme = "README.md"
 classifiers = [
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Operating System :: OS Independent",
 ]
-dependencies = [
-    "textfmt"
-]
+dependencies = []
 
 [project.scripts]
 repy = "restructuredpython.restructuredpython:main"
 repycl = "restructuredpython.restructuredpython:launch"
 
-[tool.setuptools]
-packages = ["restructuredpython"]
-ext-modules = [
-  {name = "restructuredpython.api.libio", sources = ["restructuredpython/lib/io.c"]}
-]
+[tool.setuptools.packages.find]
+include = ["restructuredpython*"]
+
+[tool.setuptools.package-data]
+restructuredpython = ["predefined/decorators/*.py"]
 
 [project.urls]
 Homepage = "https://restructuredpython.rf.gd"
@@ -37,3 +36,8 @@ Documentation = "https://restructuredpython.readthedocs.org"
 Repository = "https://github.com/sharktide/restructuredpython.git"
 Issues = "https://github.com/sharktide/restructuredpython/issues"
 Changelog = "https://restructuredpython.readthedocs.io/en/latest/changelog.html"
+
+[tool.cibuildwheel]
+build = "cp311-* cp312-* cp313-* cp314-*"
+skip = "*-win32 *-manylinux_i686 *-musllinux_i686"
+test-command = "python -c \"from restructuredpython.parser import NATIVE_AVAILABLE; assert NATIVE_AVAILABLE\""

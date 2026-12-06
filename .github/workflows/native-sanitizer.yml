@@ -1,0 +1,37 @@
+name: Native sanitizer
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  sanitizer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build with AddressSanitizer and UndefinedBehaviorSanitizer
+        env:
+          CC: gcc
+          CFLAGS: "-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer"
+          LDFLAGS: "-fsanitize=address,undefined"
+        run: |
+          python -m pip install 'setuptools>=77'
+          python setup.py build_ext --inplace --force
+      - name: Run native compiler regressions
+        env:
+          REPY_REQUIRE_NATIVE: "1"
+          ASAN_OPTIONS: "detect_leaks=0:abort_on_error=1"
+          UBSAN_OPTIONS: "halt_on_error=1:print_stacktrace=1"
+          PYTHONMALLOC: malloc
+        run: |
+          export LD_PRELOAD="$(gcc -print-file-name=libasan.so)"
+          python -m unittest discover -s tests -p 'test_native.py' -v

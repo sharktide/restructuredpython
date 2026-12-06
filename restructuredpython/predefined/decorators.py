@@ -19,8 +19,7 @@ class decorators:
     def logging(func):
         def wrapper(*args, **kwargs):
             print(
-                f"Calling {
-                    func.__name__} with args: {args}, kwargs: {kwargs}")
+                f"Calling {func.__name__} with args: {args}, kwargs: {kwargs}")
             result = func(*args, **kwargs)
             print(f"{func.__name__} returned {result}")
             return result
@@ -77,9 +76,7 @@ class decorators:
                 expected_type = type_hints.get(name)
                 if expected_type and not isinstance(value, expected_type):
                     raise TypeError(
-                        f"Argument '{name}' expected {
-                            expected_type.__name__}, got {
-                            type(value).__name__}")
+                        f"Argument '{name}' expected {expected_type.__name__}, got {type(value).__name__}")
 
             # Call the function
             result = func(*args, **kwargs)
@@ -88,9 +85,7 @@ class decorators:
             expected_return = type_hints.get('return')
             if expected_return and not isinstance(result, expected_return):
                 raise TypeError(
-                    f"Return value expected {
-                        expected_return.__name__}, got {
-                        type(result).__name__}")
+                    f"Return value expected {expected_return.__name__}, got {type(result).__name__}")
 
             return result
 

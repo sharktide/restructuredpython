@@ -1,0 +1,82 @@
+"""Differential tests between the C scanner and the reference implementation."""
+import os
+import random
+import unittest
+from unittest.mock import patch
+
+from restructuredpython import parser
+
+
+class BackendSelectionTests(unittest.TestCase):
+    def test_backend_configuration(self):
+        if os.environ.get("REPY_PURE_PYTHON") == "1":
+            self.assertFalse(parser.NATIVE_AVAILABLE)
+        if os.environ.get("REPY_REQUIRE_NATIVE") == "1":
+            self.assertTrue(parser.NATIVE_AVAILABLE, "native accelerator is missing")
+
+
+@unittest.skipUnless(parser.NATIVE_AVAILABLE, "native accelerator not installed")
+class NativeParityTests(unittest.TestCase):
+    def test_lexical_scanner(self):
+        fixtures = [
+            "", "plain text", "x = '😀' # 🐍", "变量 = '你好'",
+            'f"Hello {name} 👋" |> str.upper', "a = '''abc", "a = 'x\\",
+            "''", "'''", '"""', "a # text", "a = 'é'", "a = '\0'",
+            "é # 😃", "π = 'a'", "a = '𐐷'", "\ud800 # text",
+        ]
+        rng = random.Random(42)
+        alphabet = list("abc []{}()|>=#'\"\\\t") + ["😀", "é", "中", "\u2028", "\0"]
+        fixtures.extend("".join(rng.choices(alphabet, k=rng.randrange(100)))
+                        for _ in range(1000))
+        for quote in (None, "'", '"', "'''", '"""'):
+            for line in fixtures:
+                with self.subTest(line=repr(line), quote=quote):
+                    expected = parser._lex_line_python(line, quote)
+                    actual = parser._native.lex_line(line, quote)
+                    self.assertEqual(actual, expected)
+                    self.assertEqual(hash(actual[0]), hash(expected[0]))
+
+    def test_structural_scans(self):
+        rng = random.Random(56)
+        fixtures = [
+            "变量 = input() |> str.strip |> str.upper", "x == y |> bool",
+            "x = dict(a=1) |> str", "x = y |> f", "x |= y",
+            "é=你好 |> fn", "a = (x |> y)", "", "}", "{", "x = a",
+        ]
+        alphabet = list("ab []{}()|>=!+-*/%&@^:~") + ["😀", "é", "中", "\0"]
+        fixtures.extend("".join(rng.choices(alphabet, k=rng.randrange(100)))
+                        for _ in range(1000))
+        for mask in fixtures:
+            with self.subTest(mask=repr(mask)):
+                self.assertEqual(parser._native.pipeline_positions(mask),
+                                 parser._pipeline_positions_python(mask))
+                for depth in (0, 1, 3):
+                    self.assertEqual(parser._native.depth_after(mask, depth),
+                                     parser._depth_after_python(mask, depth))
+
+    def test_complete_transpilation(self):
+        code = '''if True {
+    name = "你好 👋" |> str.strip
+    x = {"emoji": name}
+    result = f"{x}" |> str.upper
+    # |> not a pipeline
+}
+'''
+        actual = parser.parse_repython(code)
+        with patch.multiple(parser, _lex_line=parser._lex_line_python,
+                            _depth_after=parser._depth_after_python,
+                            _pipeline_positions=parser._pipeline_positions_python):
+            expected = parser.parse_repython(code)
+        self.assertEqual(actual, expected)
+        compile(actual, "<native-parity>", "exec")
+
+    def test_reject_invalid_input(self):
+        for args in ((42,), ("text", 42), ("text", "ab")):
+            with self.assertRaises((TypeError, ValueError)):
+                parser._native.lex_line(*args)
+        with self.assertRaises(TypeError):
+            parser._native.pipeline_positions(42)
+
+
+if __name__ == "__main__":
+    unittest.main()

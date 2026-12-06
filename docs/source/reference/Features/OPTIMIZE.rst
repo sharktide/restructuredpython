@@ -31,11 +31,11 @@ Arguments for <OPTIMIZE ...> on loops include:
 
 - ``profile=False``: Log execution time of the loop.
 
-- ``parallel=Flase``: Attempts **multithreading** using ``concurrent.futures.ThreadPoolExecutor``
+- ``parallel=False``: Attempts **multithreading** using ``concurrent.futures.ThreadPoolExecutor``
 
 - ``cache=False``: Enable memoization for loop-returning functions.
 
-- ``unroll=N``: Unrolls loops to preserve preformance
+- ``unroll=N``: Explicitly unroll synchronous ``for`` and ``while`` loops. The default maximum factor is 128; use ``--max-unroll N`` or ``[config].max_unroll`` to raise it (up to 4096). A separate generated-code budget prevents excessive expansion, including nested loops. The compiler preserves iteration order, break, continue, and loop else; it rejects combining unrolling with active caching or parallel execution. GC and profiling can be combined with unrolling. AST-based expansion may reformat the generated module and introduces temporary internal names. Benchmark the generated program before choosing a large factor.
 
 .. warning::
    **<OPTIMIZE parallel=True> on loops uses multithreading only.** 
@@ -63,7 +63,7 @@ to enable diagnostics and performance enhancements:
       return x ** 2
    }
 
-.. versionadded::
+.. versionadded:: 2.6.0
 
    Note: Function optimization now includes caching 
    as well profiling and tracing, starting from version 2.6.0

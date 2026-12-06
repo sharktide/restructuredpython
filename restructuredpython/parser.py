@@ -12,27 +12,30 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from .check_syntax import check_syntax
+"""Transpile REPY syntax without changing ordinary Python literals."""
+import ast
+import os
 import re
+import token
+import tokenize
+from .check_syntax import check_syntax
+from .unroll import DEFAULT_MAX_UNROLL, validate_max_unroll, directive_unroll, marker_name, expand_unroll
 
-
-def wrap_loops_for_optimization(code):
+def wrap_loops_for_optimization(code, loop_lines):
     """
     Rewrites for/while loops with <OPTIMIZE ...> annotations into runtime functions
-    with decorators. Supports loop unrolling via `unroll=N` and parallel execution.
+    with decorators. Explicit unrolling is handled separately on the AST.
     """
-    lines = code.splitlines()
+    lines = code.split("\n")
     modified_lines = []
     i = 0
     loop_counter = 0
 
     while i < len(lines):
         line = lines[i].strip()
-        if line.startswith("@optimize_loop("):
+        if i in loop_lines:
             decorator_line = lines[i]
 
-            unroll_match = re.search(r'unroll\s*=\s*(\d+)', decorator_line)
-            unroll_factor = int(unroll_match.group(1)) if unroll_match else 1
             parallel = "parallel=True" in decorator_line.replace(" ", "")
 
             loop_line = lines[i + 1].strip()
@@ -70,7 +73,7 @@ def wrap_loops_for_optimization(code):
                 func_name = f"_repy_optimized_loop_{loop_counter}"
                 loop_counter += 1
 
-                modified_lines.append(" " * loop_indent + decorator_line)
+                modified_lines.append(" " * loop_indent + decorator_line.lstrip())
                 modified_lines.append(
                     " " * loop_indent + f"def {body_func_name}({loop_vars}):")
                 modified_lines.extend(loop_body)
@@ -104,7 +107,7 @@ def wrap_loops_for_optimization(code):
 
             else:
                 # Non-parallel loop: wrap as usual
-                modified_lines.append(" " * loop_indent + decorator_line)
+                modified_lines.append(" " * loop_indent + decorator_line.lstrip())
                 modified_lines.append(
                     " " * loop_indent + f"def {func_name}():")
                 modified_lines.append(" " * (loop_indent + 4) + loop_line)
@@ -124,43 +127,7 @@ def wrap_loops_for_optimization(code):
                     loop_body.append(" " * new_indent + body_line.lstrip())
                     i += 1
 
-                if unroll_factor > 1 and loop_line.startswith(
-                        "for ") and "range(" in loop_line:
-                    range_match = re.search(r'range\(([^)]+)\)', loop_line)
-                    if range_match:
-                        range_args = range_match.group(1).split(',')
-                        if len(range_args) == 1:
-                            start, end, step = "0", range_args[0].strip(), str(
-                                unroll_factor)
-                        elif len(range_args) == 2:
-                            start, end = range_args[0].strip(
-                            ), range_args[1].strip()
-                            step = str(unroll_factor)
-                        elif len(range_args) == 3:
-                            start, end, step = [arg.strip()
-                                                for arg in range_args]
-                            step = f"({step}) * {unroll_factor}"
-
-                        var_match = re.match(
-                            r'for\s+(\w+)\s+in\s+range', loop_line)
-                        loop_var = var_match.group(1) if var_match else "i"
-
-                        new_loop_line = f"for {loop_var} in range({start}, {end}, {step}):"
-                        modified_lines[-1] = " " * \
-                            (loop_indent + 4) + new_loop_line
-
-                        for offset in range(unroll_factor):
-                            for body in loop_body:
-                                if offset == 0:
-                                    unrolled_line = body
-                                else:
-                                    unrolled_line = re.sub(
-                                        rf'\b{loop_var}\b', f"{loop_var}+{offset}", body)
-                                modified_lines.append(unrolled_line)
-                    else:
-                        modified_lines.extend(loop_body)
-                else:
-                    modified_lines.extend(loop_body)
+                modified_lines.extend(loop_body)
 
                 modified_lines.append(" " * loop_indent + f"{func_name}()")
         else:
@@ -170,115 +137,452 @@ def wrap_loops_for_optimization(code):
     return "\n".join(modified_lines)
 
 
-def parse_repython(code, mode="classic"):
-    """Parses reStructuredPython and converts it to Python."""
-    required_imports = set()
 
-    def chain_pipeline(code):
-        parts = [part.strip() for part in code.split('|>')]
-        if len(parts) > 1:
-            def nest(parts):
-                if len(parts) == 1:
-                    return parts[0]
-                else:
-                    return f'{parts[-1]}({nest(parts[:-1])})'
-            variable, pipeline = parts[0].split(
-                '=') if '=' in parts[0] else ('', parts[0])
-            variable = variable.strip()
-            pipeline = pipeline.strip()
-            if variable:
-                nested_call = nest([pipeline] + parts[1:])
-                return f'{variable} = {nested_call}'
+# Only a terminal brace on a compound statement opens a REPY block.
+_COMPOUND = re.compile(
+    r"^\s*(?:async\s+(?:def|for|with)\b|(?:if|elif|else|for|while|def|"
+    r"class|try|except|finally|with|match|case)\b)"
+)
+_INCLUDE = re.compile(r"""^\s*include\s+(['"])(.*?)\1\s*$""")
+
+
+def _lex_line_python(line, quote=None):
+    """Mask strings and Python comments, keeping character offsets unchanged."""
+    mask = list(line)
+    i = 0
+    comment = len(line)
+    while i < len(line):
+        if quote:
+            if line[i] == "\\":
+                mask[i] = " "
+                if i + 1 < len(line):
+                    mask[i + 1] = " "
+                i += 2
+            elif line.startswith(quote, i):
+                mask[i:i + len(quote)] = " " * len(quote)
+                i += len(quote)
+                quote = None
             else:
-                return nest(parts)
-        return code
-
-    modified_code = []
-    inside_block = False
-    brace_stack = []
-    lines = code.splitlines()
-
-    check_syntax(lines, mode=mode)
-
-    inside_comment_block = False
-    pending_optimize = None
-
-    for i, line in enumerate(lines):
-        stripped = line.strip()
-
-        if stripped.startswith("<OPTIMIZE") and stripped.endswith(">"):
-            match = re.match(r'<OPTIMIZE\s+(.+?)>', stripped)
-            if match:
-                pending_optimize = match.group(1).strip()
-            continue
-
-        processed_line = chain_pipeline(line)
-
-        # Handle comment blocks
-        if inside_comment_block:
-            if processed_line.endswith("*/"):
-                modified_code.append(f"# {processed_line[:-2].strip()}")
-                inside_comment_block = False
-            else:
-                modified_code.append(f"# {processed_line.strip()}")
-            continue
-        elif processed_line.startswith("/*") and processed_line.endswith("*/"):
-            modified_code.append(f"# {processed_line[2:-2].strip()}")
-            continue
-        elif processed_line.startswith("/*"):
-            modified_code.append(f"# {processed_line[2:].strip()}")
-            inside_comment_block = True
-            continue
-        elif processed_line.endswith("*/"):
-            modified_code.append(f"# {processed_line[:-2].strip()}")
-            continue
-
-        if pending_optimize:
-            loop_indent = len(lines[i]) - len(lines[i].lstrip())
-            if re.match(r'^\s*(for|while)\s+.*\{', processed_line):
-                modified_code.append(f"@optimize_loop({pending_optimize})")
-
-                required_imports.add("optimize_loop")
-                pending_optimize = None
-            elif re.match(r'^\s*def\s+.*\{', processed_line):
-                modified_code.append(
-                    " " * loop_indent + f"@optimize_function({pending_optimize})")
-                required_imports.add("optimize_function")
-                pending_optimize = None
-
-        # Block conversions
-        if re.match(
-            r'^\s*(if|for|while|def|try|elif|else|except|class|match|with|case)\s.*\{',
-                processed_line):
-            modified_code.append(processed_line.split('{')[0] + ':')
-            brace_stack.append('{')
-            inside_block = True
-        elif re.match(r'^\s*\}', processed_line) and inside_block:
-            brace_stack.pop()
-            inside_block = len(brace_stack) > 0
-        elif re.match(r'^\s*match\(', processed_line):
-            modified_code.append(processed_line.split('{')[0] + ':')
-            brace_stack.append('{')
-            inside_block = True
-        elif re.match(r'^\s*case', processed_line):
-            modified_code.append(processed_line.split('{')[0] + ':')
-            brace_stack.append('{')
-            inside_block = True
+                mask[i] = " "
+                i += 1
+        elif line[i] == "#":
+            comment = i
+            mask[i:] = " " * (len(line) - i)
+            break
+        elif line[i] in "'\"":
+            quote = line[i] * 3 if line.startswith(line[i] * 3, i) else line[i]
+            mask[i:i + len(quote)] = " " * len(quote)
+            i += len(quote)
         else:
-            modified_code.append(processed_line)
+            i += 1
+    if quote and len(quote) == 1 and not line.endswith("\\"):
+        # Invalid single-line Python strings are diagnosed by compile().
+        quote = None
+    return "".join(mask), quote, comment
 
-    # Insert necessary imports at the top
-    import_lines = []
-    if "optimize_loop" in required_imports or "optimize_function" in required_imports:
-        imports = []
-        if "optimize_function" in required_imports:
-            imports.append("optimize_function")
-        if "optimize_loop" in required_imports:
-            imports.append("optimize_loop")
-        import_lines.append(
-            f"from restructuredpython.predefined.subinterpreter import {
-                ', '.join(imports)}")
 
-    raw_code = '\n'.join(import_lines + modified_code)
-    final_code = wrap_loops_for_optimization(raw_code)
-    return final_code
+def _depth_after_python(mask, depth=0):
+    for char in mask:
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth = max(0, depth - 1)
+    return depth
+
+
+def _is_block_open(mask, line):
+    text = mask.rstrip()
+    if not _COMPOUND.match(text) or not text.endswith("{"):
+        return False
+    header = text[:-1].rstrip()
+    if _depth_after(header) != 0:
+        return False
+    if re.match(r"^\s*(?:match|case)\s*(?:=|:)", header):
+        return False
+    raw_header = line[:mask.rfind("{")].rstrip()
+    # A brace after an operator belongs to a Python set/dict expression.
+    if re.search(r"(?:\b(?:in|is|and|or|not)|[=,+*/%&|^~-])$", raw_header):
+        return False
+    return True
+
+
+def _is_python(code):
+    try:
+        ast.parse(code)
+    except (SyntaxError, ValueError):
+        return False
+    return True
+
+
+_FSTRING_PREFIX = re.compile(r"(?<!\w)(?:[fF][rR]?|[rR][fF])(?=['\"])")
+_FSTRING_START = getattr(token, "FSTRING_START", None)
+_FSTRING_END = getattr(token, "FSTRING_END", None)
+_TSTRING_START = getattr(token, "TSTRING_START", None)
+_TSTRING_END = getattr(token, "TSTRING_END", None)
+_TSTRING_PREFIX = re.compile(r"(?<!\w)(?:[tT][rR]?|[rR][tT])(?=['\"])")
+
+
+def _literal_end(lines, row, column):
+    """Use CPython's tokenizer for PEP 701/750 replacement-field grammar."""
+    def read_lines():
+        yield lines[row][column:] + "\n"
+        for index in range(row + 1, len(lines)):
+            yield lines[index] + "\n"
+        yield ""
+
+    tokens = tokenize.generate_tokens(iter(read_lines()).__next__)
+    starts = {_FSTRING_START, _TSTRING_START} - {None}
+    ends = {_FSTRING_END, _TSTRING_END} - {None}
+    depth = 0
+    try:
+        for item in tokens:
+            if item.type in starts:
+                depth += 1
+            elif item.type in ends:
+                depth -= 1
+                if depth == 0:
+                    end_row, end_col = item.end
+                    return row + end_row - 1, end_col + (column if end_row == 1 else 0)
+            elif depth == 0:
+                break
+    except (tokenize.TokenError, SyntaxError) as error:
+        raise SyntaxError(f"Invalid formatted string at line {row + 1}") from error
+    raise SyntaxError(f"Unterminated formatted string at line {row + 1}")
+
+
+def _lex_source_line(lines, row, quote, literal_end):
+    """Preserve complete formatted strings in mixed REPY/Python sources.
+
+    Ordinary lines stay on the native fast path. The Python 3.12+ tokenizer
+    handles nested replacement fields, same-quote strings and multiline fields.
+    """
+    line = lines[row]
+    if _FSTRING_START is None:
+        mask, quote, comment = _lex_line(line, quote)
+        return mask, quote, comment, None
+    offset = 0
+    parts = []
+    while True:
+        if literal_end is not None:
+            end_row, end_col = literal_end
+            if row < end_row:
+                parts.append(" " * (len(line) - offset))
+                return "".join(parts), None, len(line), literal_end
+            parts.append(" " * (end_col - offset))
+            offset = end_col
+            literal_end = None
+            quote = None
+        segment = line[offset:]
+        mask, next_quote, comment = _lex_line(segment, quote)
+        candidates = list(_FSTRING_PREFIX.finditer(segment))
+        if _TSTRING_START is not None:
+            candidates.extend(_TSTRING_PREFIX.finditer(segment))
+        candidate = next((match for match in sorted(candidates, key=lambda m: m.start())
+                          if mask[match.start():match.end()] == match.group()), None)
+        if candidate is None:
+            parts.append(mask)
+            return "".join(parts), next_quote, offset + comment, None
+        start = offset + candidate.start()
+        parts.append(mask[:candidate.start()])
+        # Mask the entire formatted literal, including its prefix. Continue
+        # scanning ordinary code after the matching closing quote.
+        literal_end = _literal_end(lines, row, start)
+        offset = start
+
+
+def _source_lines(code):
+    """Yield lines with lexical context; convert standalone C-style comments."""
+    quote = None
+    in_comment = False
+    literal_end = None
+    lines = code.split("\n")
+    for row, line in enumerate(lines):
+        continued = quote is not None or literal_end is not None
+        stripped = line.lstrip()
+        if in_comment or (not continued and stripped.startswith("/*")):
+            indent = line[:len(line) - len(stripped)]
+            content = stripped if in_comment else stripped[2:]
+            end = content.find("*/")
+            if end >= 0:
+                if content[end + 2:].strip():
+                    raise SyntaxError("Code after a multiline comment is not supported")
+                content = content[:end]
+                in_comment = False
+            else:
+                in_comment = True
+            line = indent + "# " + content.strip()
+            yield line, " " * len(line), len(indent), True
+            continue
+        mask, quote, comment, literal_end = _lex_source_line(lines, row, quote, literal_end)
+        yield line, mask, comment, continued
+    if in_comment:
+        raise SyntaxError("Unterminated multiline comment")
+
+
+def split_includes(code):
+    """Separate real include directives from strings and comments."""
+    if "include" not in code or _is_python(code):
+        return [], code
+    includes = []
+    remaining = []
+    depth = 0
+    for line, mask, comment, continued in _source_lines(code):
+        match = _INCLUDE.fullmatch(line[:comment]) if not continued else None
+        if depth == 0 and match:
+            if line[:len(line) - len(line.lstrip())]:
+                raise SyntaxError("include directives must be at module level")
+            includes.append(match.group(2))
+            remaining.append("")
+            continue
+        remaining.append(line)
+        stripped = mask.rstrip()
+        if not continued:
+            if depth == 0 and _is_block_open(mask, line):
+                continue
+            if depth == 0 and stripped.strip() == "}":
+                continue
+        depth = _depth_after(mask, depth)
+    return includes, "\n".join(remaining)
+
+
+def _pipeline_positions_python(mask):
+    """Return top-level pipeline and assignment character offsets."""
+    depth = 0
+    pipes = []
+    assignment = None
+    for i, char in enumerate(mask):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif depth == 0 and mask[i:i + 2] == "|>":
+            pipes.append(i)
+        elif depth == 0 and char == "=" and not pipes:
+            before = mask[i - 1] if i else ""
+            after = mask[i + 1:i + 2]
+            if before not in "=!<>:+-*/%@&|^" and after != "=":
+                assignment = i
+    return pipes, assignment
+
+
+# Native wheels accelerate the character-by-character compiler hot paths.
+# The reference implementation remains available for source-only installs,
+# differential testing and benchmarking.
+
+if os.environ.get("REPY_PURE_PYTHON") == "1":
+    _native = None
+else:
+    try:
+        from . import _native
+    except ImportError:
+        _native = None
+
+NATIVE_AVAILABLE = _native is not None
+_lex_line = _native.lex_line if NATIVE_AVAILABLE else _lex_line_python
+_depth_after = _native.depth_after if NATIVE_AVAILABLE else _depth_after_python
+_pipeline_positions = (
+    _native.pipeline_positions if NATIVE_AVAILABLE else _pipeline_positions_python
+)
+
+
+_PAIRS = {"(": ")", "[": "]", "{": "}"}
+_STATEMENT_PREFIX = re.compile(r"\s*(?:return|yield(?:\s+from)?|assert|raise|if|elif|while|match|case|(?:async\s+)?with)\s+")
+_FOR_PREFIX = re.compile(r"\s*(?:async\s+)?for\b")
+
+
+def _lower_segment(text, mask, *, statement=False):
+    """Lower a pipeline in one expression or statement segment."""
+    pipes, assignment = _pipeline_positions(mask)
+    if not pipes:
+        return text
+    start = len(text) - len(text.lstrip())
+    end = len(text.rstrip())
+    if assignment is not None:
+        start = assignment + 1
+    elif statement:
+        prefix = _STATEMENT_PREFIX.match(text)
+        if prefix:
+            start = prefix.end()
+        elif _FOR_PREFIX.match(text):
+            # The target may be tuple-unpacked; only the iterable is piped.
+            target = re.search(r"\bin\b", mask[:pipes[0]])
+            if target:
+                start = target.end()
+                while start < len(text) and text[start].isspace():
+                    start += 1
+        if re.match(r"\s*(?:async\s+)?with\b", text):
+            alias = re.search(r"\s+as\s+", mask[pipes[-1] + 2:])
+            if alias:
+                end = pipes[-1] + 2 + alias.start()
+    positions = [start] + [p + 2 for p in pipes]
+    ends = pipes + [end]
+    parts = [text[a:b].strip() for a, b in zip(positions, ends)]
+    if any(not part for part in parts):
+        raise SyntaxError("A pipeline requires a value and a callable on each side of |>.")
+    # Parenthesize callable expressions only when needed (e.g. lambdas).
+    value = parts[0]
+    for callable_expr in parts[1:]:
+        value = f"{callable_expr}({value})"
+    prefix = text[:start]
+    if assignment is not None:
+        prefix = prefix.rstrip() + " "
+    return prefix + value + text[end:]
+
+
+def _lower_group(text, mask, *, statement=False, nesting=0):
+    """Lower pipelines inside balanced bracket groups before their parent.
+
+    Separators outside bracket groups delimit independent expressions:
+    call arguments, collection elements, dict values, slices and statements.
+    Strings and comments are already masked by the lexical scanner.
+    """
+    if "|>" not in mask:
+        return text
+    if nesting >= 200:
+        raise SyntaxError("Pipeline nesting exceeds maximum depth (200)")
+    # All positions refer to original code points.
+    stack = []
+    groups = []
+    for index, char in enumerate(mask):
+        if char in _PAIRS:
+            stack.append((index, _PAIRS[char]))
+        elif stack and char == stack[-1][1]:
+            opening, _ = stack.pop()
+            if not stack:
+                groups.append((opening, index))
+    # Rewrite child groups and hide their interiors in the parent mask.
+    # Preserve their opening/closing delimiters and the outer source text.
+    for opening, closing in reversed(groups):
+        inner_mask = mask[opening + 1:closing]
+        if "|>" not in inner_mask:
+            continue
+        inner = _lower_group(text[opening + 1:closing], inner_mask, nesting=nesting + 1)
+        text = text[:opening + 1] + inner + text[closing:]
+        mask = mask[:opening + 1] + " " * len(inner) + mask[closing:]
+
+    # Separate expressions only at depth zero. Do not split a walrus operator.
+    depth = 0
+    separators = []
+    for index, char in enumerate(mask):
+        if char in _PAIRS:
+            depth += 1
+        elif char in _PAIRS.values():
+            depth = max(0, depth - 1)
+        elif depth == 0 and char in ",;:":
+            if char == ":" and mask[index + 1:index + 2] == "=":
+                continue
+            # A comma in the target of a for statement is not an expression
+            # boundary. Keep it together until the iterable begins.
+            if char == "," and statement and _FOR_PREFIX.match(mask):
+                if not re.search(r"\bin\b", mask[:index]):
+                    continue
+            separators.append(index)
+    result = []
+    start = 0
+    for stop in [*separators, len(text)]:
+        result.append(_lower_segment(text[start:stop], mask[start:stop], statement=statement))
+        if stop < len(text):
+            result.append(text[stop])
+        start = stop + 1
+    return "".join(result)
+
+
+def _chain_pipeline(line, mask, comment):
+    """Lower pipelines in headers, expressions and nested bracket groups."""
+    if "|>" not in mask:
+        return line
+    return _lower_group(line[:comment], mask[:comment], statement=True) + line[comment:]
+
+
+def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL):
+    """Convert REPY source to Python, preserving UTF-8 text and normal Python."""
+    if not isinstance(code, str):
+        raise TypeError("source code must be a string")
+    if mode not in {"classic", "launch"}:
+        raise ValueError(f"Unknown compiler mode: {mode}")
+    validate_max_unroll(max_unroll)
+    code = code.replace("\r\n", "\n").replace("\r", "\n")
+    if _is_python(code):
+        return code
+    modified = []
+    blocks = []
+    depth = 0
+    pending = None
+    imports = set()
+    loop_lines = set()
+    unroll_marker = marker_name(code)
+    has_unroll = False
+    for number, (line, mask, comment, continued) in enumerate(_source_lines(code), 1):
+        stripped = mask.strip()
+        if not continued and depth == 0:
+            check_syntax([mask], mode=mode, line_offset=number - 1)
+            if stripped.startswith("<OPTIMIZE"):
+                directive = re.fullmatch(r"<OPTIMIZE\s+(.+)>", line[:comment].strip())
+                if not directive or pending is not None:
+                    raise SyntaxError(f"Invalid OPTIMIZE directive at line {number}")
+                pending = directive.group(1)
+                continue
+            if pending is not None and stripped:
+                indent = line[:len(line) - len(line.lstrip())]
+                if re.match(r"^\s*(for|while)\b", mask):
+                    decorator = "optimize_loop"
+                elif re.match(r"^\s*def\b", mask):
+                    decorator = "optimize_function"
+                else:
+                    raise SyntaxError(f"OPTIMIZE must precede a loop or function at line {number}")
+                factor, profile, gct = directive_unroll(pending, max_unroll)
+                if factor > 1:
+                    if decorator != "optimize_loop":
+                        raise SyntaxError("unroll applies only to loops")
+                    modified.append(f"{indent}{unroll_marker}({factor}, {profile}, {gct})")
+                    has_unroll = True
+                else:
+                    imports.add(decorator)
+                    if decorator == "optimize_loop":
+                        loop_lines.add(len(modified))
+                    modified.append(f"{indent}@{decorator}({pending})")
+                pending = None
+            if _is_block_open(mask, line):
+                brace = mask.rfind("{")
+                header = line[:brace] + ":" + line[brace + 1:]
+                header_mask = mask[:brace] + ":" + mask[brace + 1:]
+                modified.append(_chain_pipeline(header, header_mask, comment).rstrip())
+                blocks.append(number)
+                continue
+            if stripped == "}":
+                if not blocks:
+                    raise SyntaxError(f"Unexpected closing brace at line {number}")
+                blocks.pop()
+                modified.append(line[comment:] if comment < len(line) else "")
+                continue
+        if not continued:
+            line = _chain_pipeline(line, mask, comment)
+        depth = _depth_after(mask, depth)
+        modified.append(line)
+    if blocks:
+        raise SyntaxError(f"Unclosed REPY block opened at line {blocks[-1]}")
+    if pending is not None:
+        raise SyntaxError("OPTIMIZE directive has no following loop or function")
+    if imports:
+        # Keep the import after a module docstring and any future imports.
+        raw = "\n".join(modified)
+        # Decorated loops are not valid Python until rewritten.
+        raw = wrap_loops_for_optimization(raw, loop_lines)
+        tree = ast.parse(raw)
+        index = 0
+        for i, node in enumerate(tree.body):
+            if (i == 0 and isinstance(node, ast.Expr)
+                    and isinstance(node.value, ast.Constant)
+                    and isinstance(node.value.value, str)):
+                index = node.end_lineno
+            elif isinstance(node, ast.ImportFrom) and node.module == "__future__":
+                index = node.end_lineno
+            else:
+                break
+        lines = raw.split("\n")
+        lines.insert(index, "from restructuredpython.predefined.subinterpreter import "
+                     + ", ".join(sorted(imports)))
+        result = "\n".join(lines)
+    else:
+        result = "\n".join(modified)
+    return expand_unroll(result, unroll_marker) if has_unroll else result

@@ -12,53 +12,26 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from textformat import *
+"""Diagnostics for reStructuredPython-specific constructs."""
 import warnings
 
 
-def check_syntax(input_lines, mode="classic"):
-    """
-    Check restructuredpython syntax
-    param: input_lines: list object of all input lines to check
-    """
-    for i in range(len(input_lines)):
-        line = input_lines[i].strip()
-
-        if line.startswith(('} else', '} elif')):
-            raise SyntaxError(
-                f"{
-                    bcolors.BOLD}{
-                    bcolors.FAIL}ERROR: Misplaced '{line}' statement at line {
-                    i +
-                    1}. (REPY-0001){
-                    bcolors.ENDC}")
-        if line.startswith('} except'):
-            raise SyntaxError(
-                f"{
-                    bcolors.BOLD}{
-                    bcolors.FAIL}Misplaced 'except' statement at line {
-                    i +
-                    1}. (REPY-0002){
-                    bcolors.ENDC}")
-        if line.startswith('} def'):
-            raise SyntaxError(
-                f"{bcolors.BOLD}{bcolors.FAIL}Misplaced 'def' statement at line {i + 1}. (REPY-0003){bcolors.ENDC}")
-        if line.startswith('} class'):
-            raise SyntaxError(
-                f"{
-                    bcolors.BOLD}{
-                    bcolors.FAIL}Misplaced 'class' statement at line {
-                    i +
-                    1}. (REPY-0004){
-                    bcolors.ENDC}")
-
-        if line.startswith('} case'):
-            raise SyntaxError(
-                f"{bcolors.BOLD}{bcolors.FAIL}Misplaced 'case' statement at line {i + 1}. (REPY-0005){bcolors.ENDC}")
-
+def check_syntax(input_lines, mode="classic", *, line_offset=0):
+    """Check known invalid REPY constructs without terminal control codes."""
+    errors = (
+        (("} else", "} elif"), "Misplaced conditional statement", "REPY-0001"),
+        (("} except",), "Misplaced except statement", "REPY-0002"),
+        (("} def",), "Misplaced def statement", "REPY-0003"),
+        (("} class",), "Misplaced class statement", "REPY-0004"),
+        (("} case",), "Misplaced case statement", "REPY-0005"),
+    )
+    for number, line in enumerate(input_lines, line_offset + 1):
+        line = line.strip()
+        for prefixes, message, code in errors:
+            if line.startswith(prefixes):
+                raise SyntaxError(f"{message} at line {number}. ({code})")
         if mode == "classic" and line.startswith("<OPTIMIZE"):
             warnings.warn(
-                f"{
-                    bcolors.BOLD}{
-                    bcolors.WARNING}Files containing <OPTIMIZE> directives will require restructuredpython installed as a python package during runtime to make use of optimizations. (REPY-0006){
-                    bcolors.ENDC}")
+                "Optimized programs require restructuredpython at runtime. (REPY-0006)",
+                stacklevel=2,
+            )

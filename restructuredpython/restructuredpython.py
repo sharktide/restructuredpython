@@ -12,230 +12,388 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""Public compiler API and command-line entry points."""
 import argparse
-import re
-import os
-import tempfile
-from pathlib import Path
-import sys
-import tomllib as toml
 import fnmatch
+import os
+import shutil
+import stat
+import sys
+import tempfile
+import tomllib
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 
-from .parser import parse_repython
-from .cload import *
-from .tempload import *
-from textformat import *
+from .parser import parse_repython, split_includes
+from .unroll import DEFAULT_MAX_UNROLL, validate_max_unroll
+from .tempload import execute_code_temporarily
 
-__version__ = "2.6.0"
+try:
+    __version__ = version("restructuredpython")
+except PackageNotFoundError:
+    __version__ = "2.6.0"
+
+PREDEFINED_HEADERS_DIR = Path(__file__).resolve().parent / "predefined"
+_HEADER_SUFFIXES = {".repy", ".cdata", ".py"}
+_MAX_INCLUDE_DEPTH = 64
 
 
-def compile_header_file(header_filename, mode="classic"):
-    """Compiles a .cdata file and returns the corresponding Python code."""
-    header_filename = Path(header_filename).resolve()
-    header_filename = str(header_filename)
-    if lib.check_file_exists(header_filename) == 0:
-        raise FileNotFoundError(
-            f"{bcolors.BOLD}{bcolors.FAIL}Header file {header_filename} not found.{bcolors.ENDC}")
-    try:
-        header_code = lib.read_file(header_filename)
-        if not header_code.strip():
-            raise ValueError(
-                f"{bcolors.BOLD}{bcolors.FAIL}Header file {header_filename} is empty.{bcolors.ENDC}")
-    except Exception as e:
-        print(
-            f"{bcolors.WARNING}Error opening file {header_filename}: {e}{bcolors.ENDC}")
+def _source_root(directory):
+    # Use the nearest project config, otherwise the individual source directory.
+    for candidate in (directory, *directory.parents):
+        if (candidate / "repyconfig.toml").is_file():
+            return candidate
+    return directory
+
+
+def _configured_unroll(root, override):
+    if override is not None:
+        return validate_max_unroll(override)
+    config_path = root / "repyconfig.toml"
+    if not config_path.is_file():
+        return DEFAULT_MAX_UNROLL
+    with config_path.open("rb") as file:
+        config = tomllib.load(file).get("config", {})
+    if not isinstance(config, dict):
+        raise ValueError("[config] must be a TOML table")
+    return validate_max_unroll(config.get("max_unroll", DEFAULT_MAX_UNROLL))
+
+
+def _read_source(path):
+    if not Path(path).is_file():
+        raise OSError(f"Not a regular source file: {path}")
+    return Path(path).read_text(encoding="utf-8-sig")
+
+
+def _resolve_header(name, directory, root):
+    """Resolve only source headers within the project or bundled header tree."""
+    builtin_root = PREDEFINED_HEADERS_DIR.resolve()
+    if all(part.isidentifier() for part in name.split(".")):
+        candidate = builtin_root.joinpath(*name.split(".")).with_suffix(".py").resolve()
+        if candidate.is_relative_to(builtin_root) and candidate.is_file():
+            return candidate
+    candidate = (directory / name).resolve()
+    # A nested bundled header may reference another bundled header, not arbitrary
+    # installation files. A user-supplied header cannot escape its source root.
+    allowed = builtin_root if directory.is_relative_to(builtin_root) else root
+    if not candidate.is_relative_to(allowed):
+        raise ValueError(f"Include escapes allowed source root: {name!r}")
+    if candidate.suffix.lower() not in _HEADER_SUFFIXES:
+        raise ValueError(f"Unsupported header type: {name!r}")
+    if not candidate.is_file():
+        raise FileNotFoundError(f"Included file {name!r} not found (from {directory})")
+    return candidate
+
+
+def _expand_header(path, mode, stack, seen, root, max_unroll):
+    if path in stack:
+        cycle = " -> ".join(str(item) for item in (*stack, path))
+        raise SyntaxError(f"Circular include: {cycle}")
+    if path in seen:
         return ""
-
-    return parse_repython(header_code, mode)
-
-
-PREDEFINED_HEADERS_DIR = os.path.join(os.path.dirname(__file__), "predefined")
-
-
-def process_includes(code, input_file, mode="classic"):
-    """Processes #include directives, handling both predefined and user-defined files."""
-    include_pattern = r'\s*include\s+[\'"]([^\'"]+)[\'"]'
-    includes = re.findall(include_pattern, code)
-
-    header_code = ""
-
-    for include in includes:
-        # predefined
-        predefined_path = os.path.join(
-            PREDEFINED_HEADERS_DIR, include.replace(
-                '.', os.sep) + '.py')
-        if lib.check_file_exists(predefined_path):
-            header_code += compile_header_file(predefined_path) + "\n"
-            continue
-        # userdefined
-        if not input_file == ".":
-            if not os.path.isabs(include):
-                include = os.path.join(
-                    os.path.dirname(
-                        os.path.abspath(input_file)),
-                    include)
-
-        if lib.check_file_exists(include):
-            header_code += compile_header_file(include, mode) + "\n"
-        else:
-            print(
-                f"{
-                    bcolors.BOLD}{
-                    bcolors.FAIL}Error: Included file '{include}' not found.{
-                    bcolors.ENDC}")
-            continue
-
-    code_without_includes = re.sub(include_pattern, '', code)
-
-    return header_code, code_without_includes
+    if len(stack) >= _MAX_INCLUDE_DEPTH:
+        raise SyntaxError(f"Maximum include depth ({_MAX_INCLUDE_DEPTH}) exceeded")
+    headers, body = _process_includes(_read_source(path), path.parent, mode,
+                                      (*stack, path), seen, root, max_unroll)
+    seen.add(path)
+    return headers + parse_repython(body, mode, max_unroll=max_unroll) + "\n"
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Compile REPY files.")
-    parser.add_argument(
-        "filename",
-        nargs="?",
-        help="The REPY file to compile.")
-    parser.add_argument(
-        "-v",
-        "--version",
-        action="store_true",
-        help="Show the version")
-    args = parser.parse_args()
+def _process_includes(code, directory, mode, stack, seen, root, max_unroll):
+    includes, body = split_includes(code)
+    headers = []
+    for name in includes:
+        path = _resolve_header(name, directory, root)
+        headers.append(_expand_header(path, mode, stack, seen, root, max_unroll))
+    return "".join(headers), body
 
-    if args.version:
-        return f"reStructuredPython {__version__} Copyright (c) 2025, Rihaan Meher. Licensed under the Apache License 2.0"
-        sys.exit(0)
 
-    input_file = args.filename
+def compile_header_file(header_filename, mode="classic", *, max_unroll=None):
+    """Transpile a header, resolving nested includes inside its source tree."""
+    path = Path(header_filename).resolve()
+    root = _source_root(path.parent)
+    return _expand_header(path, mode, (), set(), root, _configured_unroll(root, max_unroll))
 
-    input_file = str(input_file)
 
-    if input_file == "None":
-        print("Error: Missing one required positional argument: filename. Use the -h or --help flag for help")
-        sys.exit(1)
-
-    if (lib.check_file_exists(input_file) == 0):
-        print(
-            f"{
-                bcolors.BOLD}{
-                bcolors.FAIL}Error: The file {input_file} does not exist.{
-                bcolors.ENDC}")
-        return
-    if input_file.endswith('repyconfig.toml'):
-        data = load_toml_binary(input_file)
-        try:
-            compile_value = data["config"]["compile"]
-        except BaseException:
-            compile_value = "null"
-            raise BaseException(
-                f"{bcolors.BOLD}{bcolors.FAIL}Error reading compile value from config{bcolors.ENDC}")
-        try:
-            exclude_files = data["config"]["exclude"]
-        except BaseException:
-            exclude_files = []
-            print(
-                f"{bcolors.WARNING}[WARNING] No excluded files found in config{bcolors.ENDC}")
-        if compile_value == 'all':
-            extension = ".repy"
-            matching_files = []
-            for dirpath, _, filenames in os.walk("."):
-                for filename in filenames:
-                    if filename.lower().endswith(extension.lower()):
-                        file_path_temp = os.path.join(dirpath, filename)
-                        if any(fnmatch.fnmatch(file_path_temp, pattern)
-                               for pattern in exclude_files):
-                            continue
-                        matching_files.append(file_path_temp)
-            for file_path_z in matching_files:
-                file_path_z = str(file_path_z)
-                with open(file_path_z) as f:
-                    source_code_z = f.read()
-
-                header_code_z, code_without_includes_z = process_includes(
-                    source_code_z, file_path_z)
-
-                python_code_z = parse_repython(code_without_includes_z)
-
-                final_code_z = header_code_z + python_code_z
-
-                output_file_z = os.path.splitext(file_path_z)[0] + '.py'
-
-                lib.write_file(output_file_z, final_code_z)
-
-                print(
-                    f"{bcolors.OKGREEN}Compiled {file_path_z} to {output_file_z}{bcolors.ENDC}")
+def process_includes(code, input_file=".", mode="classic", *, include_root=None,
+                     max_unroll=None):
+    """Return compiled headers and source; disallow includes outside include_root."""
+    if not isinstance(code, str):
+        raise TypeError("source code must be a string")
+    code = code.replace("\r\n", "\n").replace("\r", "\n")
+    if str(input_file) == ".":
+        directory, stack = Path.cwd().resolve(), ()
     else:
-        with open(input_file, 'r') as f:
-            source_code = f.read()
-
-        header_code, code_without_includes = process_includes(
-            source_code, input_file)
-
-        python_code = parse_repython(code_without_includes)
-
-        final_code = header_code + python_code
-
-        output_file = os.path.splitext(input_file)[0] + '.py'
-
-        lib.write_file(output_file, final_code)
-
-        print(
-            f"{
-                bcolors.BOLD}{
-                bcolors.OKGREEN}Compiled {input_file}{
-                bcolors.ENDC}{
-                    bcolors.OKGREEN} --> {output_file}{
-                        bcolors.ENDC}")
+        source = Path(input_file).resolve()
+        directory, stack = source.parent, (source,)
+    root = Path(include_root).resolve() if include_root is not None else _source_root(directory)
+    if not directory.is_relative_to(root):
+        raise ValueError(f"Source is outside the include root: {directory}")
+    return _process_includes(code, directory, mode, stack, set(), root,
+                             _configured_unroll(root, max_unroll))
 
 
-def launch():
-    parser = argparse.ArgumentParser(description="Preview REPY execution.")
-    parser.add_argument(
-        "filename",
-        nargs="?",
-        help="The REPY file to preview.")
-    parser.add_argument(
-        "-v",
-        "--version",
-        action="store_true",
-        help="Show the version")
-    args = parser.parse_args()
+def parse(source_code, *, filename=".", mode="classic", include_root=None,
+          max_unroll=None):
+    """Transpile text without executing it; includes are confined to the source root."""
+    directory = Path.cwd().resolve() if str(filename) == "." else Path(filename).resolve().parent
+    root = Path(include_root).resolve() if include_root is not None else _source_root(directory)
+    max_unroll = _configured_unroll(root, max_unroll)
+    headers, body = process_includes(source_code, filename, mode, include_root=root,
+                                    max_unroll=max_unroll)
+    return headers + parse_repython(body, mode, max_unroll=max_unroll)
 
-    if args.version:
-        return f"reStructuredPython {__version__} Copyright (c) 2025, Rihaan Meher. Licensed under the Apache License 2.0"
-        sys.exit(0)
 
-    input_file = args.filename
-    input_file = str(input_file)
+def _output_path(source, output=None):
+    target = Path(output) if output is not None else source.with_suffix(".py")
+    if target.suffix.lower() != ".py":
+        raise ValueError(f"Output must be a .py file: {target}")
+    if target.is_symlink():
+        raise ValueError(f"Output must not be a symbolic link: {target}")
+    if target.resolve() == source.resolve() or (
+        target.exists() and source.exists() and source.samefile(target)
+    ):
+        raise ValueError("Output must not overwrite the source file")
+    if target.exists() and not target.is_file():
+        raise ValueError(f"Output must be a regular file: {target}")
+    return target
 
-    if input_file == "None":
-        print("Error: Missing one required positional argument: filename. Use the -h or --help flag for help")
-        sys.exit(1)
 
-    if (lib.check_file_exists(input_file) == 0):
-        print(
-            f"{
-                bcolors.BOLD}{
-                bcolors.FAIL}Error: The file {input_file} does not exist.{
-                bcolors.ENDC}")
-        return
+def _generate(source, *, include_root=None, mode="classic", max_unroll=None):
+    if source.suffix.lower() != ".repy":
+        raise ValueError(f"Expected a .repy source file: {source}")
+    code = parse(_read_source(source), filename=source, mode=mode, include_root=include_root,
+                 max_unroll=max_unroll)
+    compiled = compile(code, str(source), "exec")
+    return code, compiled
 
-    with open(input_file, 'r') as f:
-        source_code = f.read()
 
-    header_code, code_without_includes = process_includes(
-        source_code, input_file, mode="launch")
-
-    python_code = parse_repython(code_without_includes, mode="launch")
-
-    final_code = header_code + python_code
-
+def _stage_file(target, *, code=None, backup=False):
+    """Create a sibling staging file; never truncate an existing output."""
+    fd, name = tempfile.mkstemp(prefix=".repy-", suffix=".tmp", dir=target.parent)
+    staged = Path(name)
     try:
-        execute_code_temporarily(final_code)
-    except Exception as e:
-        print(f"Error during execution: {e}")
+        with os.fdopen(fd, "wb") as file:
+            if backup:
+                with target.open("rb") as source:
+                    shutil.copyfileobj(source, file)
+            else:
+                file.write(code.encode("utf-8"))
+            file.flush()
+            os.fsync(file.fileno())
+        if target.exists():
+            if backup:
+                shutil.copymode(target, staged)
+            else:
+                os.chmod(staged, stat.S_IMODE(target.stat().st_mode) & 0o777)
+        return staged
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
+
+
+def _write_outputs(outputs):
+    """Stage all writes, atomically replace each target, roll back on failure.
+
+    This is best-effort project rollback, not a filesystem-wide transaction:
+    external processes must not edit the same targets during compilation.
+    """
+    staged = []
+    backups = {}
+    committed = []
+    retained = set()
+    try:
+        for target, code in outputs:
+            # Recheck after validation to catch changed output types.
+            if target.is_symlink() or (target.exists() and not target.is_file()):
+                raise ValueError(f"Unsafe output target: {target}")
+            if target.exists():
+                backups[target] = _stage_file(target, backup=True)
+            staged.append((target, _stage_file(target, code=code)))
+        for target, temporary in staged:
+            os.replace(temporary, target)
+            committed.append(target)
+    except BaseException as error:
+        failures = []
+        for target in reversed(committed):
+            try:
+                if target in backups:
+                    os.replace(backups[target], target)
+                else:
+                    target.unlink()
+            except OSError as rollback_error:
+                if target in backups:
+                    retained.add(backups[target])
+                failures.append(f"{target}: {rollback_error}")
+        if failures:
+            raise OSError(
+                f"Output rollback failed: {'; '.join(failures)}. "
+                f"Retained backups: {', '.join(map(str, retained))}"
+            ) from error
+        raise
+    finally:
+        for temporary in [path for _, path in staged] + list(backups.values()):
+            if temporary not in retained:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    # A temporary-file cleanup failure must not hide the real error.
+                    pass
+
+
+def compile_file(filename, output=None, *, check=False, include_root=None,
+                 max_unroll=None):
+    """Validate and compile a .repy file, returning the output path."""
+    source = Path(filename)
+    target = _output_path(source, output)
+    code, _ = _generate(source, include_root=include_root, max_unroll=max_unroll)
+    if not check:
+        _write_outputs([(target, code)])
+    return target
+
+
+def compile_project(filename, *, mode=None, check=False, max_unroll=None):
+    """Compile sources relative to the directory containing the config."""
+    config_path = Path(filename).resolve()
+    with config_path.open("rb") as file:
+        data = tomllib.load(file)
+    config = data.get("config", {})
+    if not isinstance(config, dict):
+        raise ValueError("[config] must be a TOML table")
+    if mode is not None:
+        modes = data.get("modes", {})
+        if not isinstance(modes, dict) or not isinstance(modes.get(mode), dict):
+            raise ValueError(f"Unknown compile mode: {mode}")
+        config = {**config, **modes[mode]}
+    if config.get("compile") != "all":
+        raise ValueError("config.compile must be 'all'")
+    max_unroll = validate_max_unroll(config.get("max_unroll", DEFAULT_MAX_UNROLL)
+                                     if max_unroll is None else max_unroll)
+    root = config_path.parent
+    patterns = config.get("exclude", [])
+    if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
+        raise ValueError("config.exclude must be a list of glob strings")
+    patterns = [p.removeprefix("./").replace("\\", "/") for p in patterns]
+
+    def excluded(path):
+        name = path.relative_to(root).as_posix()
+        return any(fnmatch.fnmatchcase(name, pattern)
+                   or (pattern.endswith("/") and name.startswith(pattern))
+                   for pattern in patterns)
+
+    files = sorted(p for p in root.rglob("*")
+                   if p.is_file() and p.suffix.lower() == ".repy" and not excluded(p))
+    pairs = []
+    seen = {}
+    for source in files:
+        if not source.resolve().is_relative_to(root):
+            raise ValueError(f"Project source escapes project root: {source}")
+        target = _output_path(source)
+        # Conservative case-folding prevents collisions on case-insensitive
+        # filesystems, including macOS volumes.
+        key = str(target.resolve()).casefold()
+        if key in seen:
+            raise ValueError(f"Output collision: {seen[key]} and {source} -> {target}")
+        seen[key] = source
+        pairs.append((source, target))
+    # Compile each source once and stage every result before replacing any output.
+    outputs = [(target, _generate(source, include_root=root, max_unroll=max_unroll)[0])
+               for source, target in pairs]
+    if not check:
+        _write_outputs(outputs)
+    cwd = Path.cwd().resolve()
+    return [target.relative_to(cwd) if target.is_relative_to(cwd) else target
+            for target, _ in outputs]
+
+
+def _prepare_run(filename, max_unroll=None):
+    source = Path(filename).resolve()
+    _, compiled = _generate(source, mode="launch", max_unroll=max_unroll)
+    return source, compiled
+
+
+def run_file(filename, args=(), *, max_unroll=None):
+    """Run trusted code in a fresh main namespace (not a security sandbox)."""
+    source, compiled = _prepare_run(filename, max_unroll)
+    execute_code_temporarily(compiled, source, args)
+
+
+def _configure_windows_stdio():
+    """Use UTF-8 for redirected Windows CLI streams, unless explicitly configured."""
+    if os.name != "nt" or os.environ.get("PYTHONIOENCODING"):
+        return
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if stream is not None and not stream.isatty() and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+
+
+def _version_option(parser):
+    parser.add_argument("-v", "--version", action="version",
+                        version=f"reStructuredPython {__version__}")
+
+
+def _report_error(error):
+    print(f"repy: {error}", file=sys.stderr)
+    return 1
+
+
+def _launch_cli(filename, args=(), *, max_unroll=None):
+    try:
+        source, compiled = _prepare_run(filename, max_unroll)
+    except (OSError, SyntaxError, ValueError, RuntimeError) as error:
+        return _report_error(error)
+    # Keep user-script tracebacks separate from compiler diagnostics.
+    execute_code_temporarily(compiled, source, args)
+    return 0
+
+
+def main(argv=None):
+    """CLI compiler; return an exit status (use compile_file for programmatic calls)."""
+    _configure_windows_stdio()
+    parser = argparse.ArgumentParser(prog="repy", description="Compile REPY to Python.")
+    _version_option(parser)
+    parser.add_argument("filename", help="A .repy file or repyconfig.toml")
+    parser.add_argument("--max-unroll", type=int, help="Maximum explicit loop unroll factor (default 128)")
+    parser.add_argument("-o", "--output", help="Output path for a single source")
+    parser.add_argument("--check", action="store_true", help="Validate without writing")
+    parser.add_argument("-q", "--quiet", action="store_true", help="Suppress success output")
+    parser.add_argument("-m", "--mode", help="Named project compile configuration")
+    parser.add_argument("-l", "--launch", action="store_true", help="Run instead of compiling")
+    args = parser.parse_args(argv)
+    if args.launch:
+        if args.output or args.check or args.mode:
+            parser.error("--launch cannot be combined with --output, --check or --mode")
+        return _launch_cli(args.filename, max_unroll=args.max_unroll)
+    try:
+        if Path(args.filename).name == "repyconfig.toml":
+            if args.output:
+                parser.error("--output is only supported for single-file compilation")
+            outputs = compile_project(args.filename, mode=args.mode, check=args.check, max_unroll=args.max_unroll)
+        else:
+            if args.mode:
+                parser.error("--mode requires repyconfig.toml")
+            outputs = [compile_file(args.filename, args.output, check=args.check,
+                                    max_unroll=args.max_unroll)]
+        if not args.quiet:
+            action = "Checked" if args.check else "Compiled"
+            for output in outputs:
+                print(f"{action}: {output}")
+        return 0
+    except (OSError, SyntaxError, ValueError, RuntimeError) as error:
+        return _report_error(error)
+
+
+def launch(argv=None):
+    """Run a REPY script, forwarding arguments and preserving exception tracebacks."""
+    _configure_windows_stdio()
+    parser = argparse.ArgumentParser(prog="repycl", description="Run a REPY script.")
+    _version_option(parser)
+    parser.add_argument("--max-unroll", type=int, default=None)
+    parser.add_argument("filename")
+    parser.add_argument("args", nargs=argparse.REMAINDER, help="Arguments for the script")
+    args = parser.parse_args(argv)
+    return _launch_cli(args.filename, args.args, max_unroll=args.max_unroll)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
