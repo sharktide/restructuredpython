@@ -211,3 +211,37 @@ def total(values) {
             values = [{"tokens": rng.randint(-10**18, 10**18), "other": "😀"}
                       for _ in range(rng.randrange(100))]
             self.assertEqual(namespace["total"](values), sum(v["tokens"] for v in values))
+
+
+    @unittest.skipUnless(NATIVE_AVAILABLE, "native extension required")
+    def test_record_wrapper_dispatches_to_c(self):
+        from restructuredpython import _native
+        source = '''
+<OPTIMIZE native=True>
+def chars(records) {
+    total = 0
+    for item in records {
+        total += len(item["content"])
+    }
+    return total
+}
+<OPTIMIZE native=True>
+def ints(records) {
+    total = 0
+    for item in records {
+        total += item["tokens"]
+    }
+    return total
+}
+'''
+        namespace = {}
+        with patch.object(_native, "sum_field_lengths", wraps=_native.sum_field_lengths) as length_kernel:
+            with patch.object(_native, "sum_field_ints", wraps=_native.sum_field_ints) as int_kernel:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    exec(repy.parse(source), namespace)
+                values = [{"content": "😀", "tokens": 2}]
+                self.assertEqual(namespace["chars"](values), 1)
+                self.assertEqual(namespace["ints"](values), 2)
+                length_kernel.assert_called_once_with(values, "content")
+                int_kernel.assert_called_once_with(values, "tokens")

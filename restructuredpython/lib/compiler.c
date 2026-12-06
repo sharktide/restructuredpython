@@ -401,6 +401,12 @@ static PyObject *native_sum_fields(PyObject *args, int lengths) {
     long long integer_total = 0;
     for (Py_ssize_t i = 0; i < n; ++i) {
         PyObject *record = sequence_item(values, i);
+        if (record == NULL) {
+            if (!PyErr_Occurred()) {
+                PyErr_SetString(PyExc_SystemError, "uninitialized sequence item");
+            }
+            return NULL;
+        }
         if (!PyDict_CheckExact(record) || PyDict_Size(record) > MAX_RECORD_FIELDS) {
             Py_RETURN_NOTIMPLEMENTED;
         }
