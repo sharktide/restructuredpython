@@ -408,9 +408,11 @@ def _lower_segment(text, mask, *, statement=False):
             start = prefix.end()
         elif _FOR_PREFIX.match(text):
             # The target may be tuple-unpacked; only the iterable is piped.
-            target = re.search(r"\bin\s+", mask[:pipes[0]])
+            target = re.search(r"\bin\b", mask[:pipes[0]])
             if target:
                 start = target.end()
+                while start < len(text) and text[start].isspace():
+                    start += 1
         if re.match(r"\s*(?:async\s+)?with\b", text):
             alias = re.search(r"\s+as\s+", mask[pipes[-1] + 2:])
             if alias:
