@@ -4,9 +4,9 @@ The original Python function is always emitted. Only explicitly annotated
 functions are eligible; unsupported patterns raise a useful compile error.
 """
 import ast
+import hashlib
 import unicodedata
 
-from .unroll import marker_name
 
 
 def native_options(options):
@@ -21,9 +21,7 @@ def native_options(options):
 
 
 def native_marker(source):
-    return marker_name(unicodedata.normalize("NFKC", source)).replace(
-        "_repy_unroll_marker_", "_repy_native_marker_"
-    ) if "_repy_native_marker_" not in source else _unique(source)
+    return _unique(source)
 
 
 def _unique(source):
@@ -116,7 +114,10 @@ def lower_native(source, marker):
                 marked.append((node, kernel))
     if not marked:
         raise SyntaxError("No eligible native function")
-    alias = _unique(source)
+    digest = hashlib.sha256(source.encode('utf-8', errors='surrogatepass')).hexdigest()[:24]
+    alias = f'_repy_native_dispatch_{digest}'
+    while alias in unicodedata.normalize('NFKC', source):
+        alias += '_'
     for node, kernel in marked:
         node.decorator_list = [ast.Call(func=ast.Name(id=alias, ctx=ast.Load()),
                                        args=[ast.Constant(kernel)], keywords=[])]
@@ -132,3 +133,62 @@ def lower_native(source, marker):
     tree.body.insert(index, ast.ImportFrom(module="restructuredpython.native_runtime",
                                           names=[ast.alias(name="native_function", asname=alias)], level=0))
     return ast.unparse(ast.fix_missing_locations(tree)) + "\n"
+
+
+def validate_native_bindings(source):
+    """Reject a generated import name colliding with any included source.
+
+    Each independently transpiled source has a deterministic name. Validate
+    the complete module as a second line of defense against deliberate or
+    accidental collisions. Dynamic globals() mutation is outside this contract.
+    """
+    if "_repy_native_dispatch_" not in source:
+        return source
+    tree = ast.parse(source)
+    imports = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "restructuredpython.native_runtime":
+            for alias in node.names:
+                if alias.name == "native_function" and (alias.asname or "").startswith("_repy_native_dispatch_"):
+                    imports[alias.asname] = alias
+    if not imports:
+        return source
+    allowed = set(imports.values())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef):
+            for dec in node.decorator_list:
+                if (isinstance(dec, ast.Call) and isinstance(dec.func, ast.Name)
+                        and dec.func.id in imports and len(dec.args) == 1
+                        and isinstance(dec.args[0], ast.Constant)
+                        and dec.args[0].value in {"sum_lengths", "sum_ints", "contains_any"}
+                        and not dec.keywords):
+                    allowed.add(dec.func)
+    for node in ast.walk(tree):
+        if node in allowed:
+            continue
+        if isinstance(node, ast.Name):
+            names = [node.id]
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler,
+                               ast.MatchAs, ast.MatchStar)):
+            names = [node.name]
+        elif isinstance(node, ast.MatchMapping):
+            names = [node.rest]
+        elif isinstance(node, ast.arg):
+            names = [node.arg]
+        elif isinstance(node, ast.alias):
+            names = [node.asname or node.name.split(".")[0]]
+            if (node.name == "native_function" and node.asname in imports):
+                # Identical generated imports across included files are safe.
+                if node in imports.values():
+                    continue
+                if any(isinstance(parent, ast.ImportFrom)
+                       and parent.module == "restructuredpython.native_runtime"
+                       and node in parent.names for parent in ast.walk(tree)):
+                    continue
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            names = node.names
+        else:
+            continue
+        if any(name in imports for name in names):
+            raise SyntaxError("Native compiler generated-name collision in combined source")
+    return source

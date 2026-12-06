@@ -25,6 +25,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from .parser import parse_repython, split_includes
+from .native_compiler import validate_native_bindings
 from .unroll import DEFAULT_MAX_UNROLL, validate_max_unroll
 from .tempload import execute_code_temporarily
 
@@ -112,7 +113,7 @@ def compile_header_file(header_filename, mode="classic", *, max_unroll=None):
     """Transpile a header, resolving nested includes inside its source tree."""
     path = Path(header_filename).resolve()
     root = _source_root(path.parent)
-    return _expand_header(path, mode, (), set(), root, _configured_unroll(root, max_unroll))
+    return validate_native_bindings(_expand_header(path, mode, (), set(), root, _configured_unroll(root, max_unroll)))
 
 
 def process_includes(code, input_file=".", mode="classic", *, include_root=None,
@@ -141,7 +142,7 @@ def parse(source_code, *, filename=".", mode="classic", include_root=None,
     max_unroll = _configured_unroll(root, max_unroll)
     headers, body = process_includes(source_code, filename, mode, include_root=root,
                                     max_unroll=max_unroll)
-    return headers + parse_repython(body, mode, max_unroll=max_unroll)
+    return validate_native_bindings(headers + parse_repython(body, mode, max_unroll=max_unroll))
 
 
 def _output_path(source, output=None):

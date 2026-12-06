@@ -91,3 +91,32 @@ class NativeRuntimeTests(unittest.TestCase):
                 repy.parse("<OPTIMIZE native=True>\ndef f(x) {\n    return x * 2\n}\n")
             with self.assertRaisesRegex(SyntaxError, "on its own"):
                 repy.parse(SOURCE.replace("native=True", "native=True, cache=True"))
+
+
+    @unittest.skipUnless(NATIVE_AVAILABLE, "native extension required")
+    def test_kernels_handle_supported_inputs_directly(self):
+        from restructuredpython import _native
+        self.assertEqual(_native.sum_lengths(["😀", "你好"]), 3)
+        self.assertEqual(_native.sum_ints([2, -3, 4]), 3)
+        self.assertIs(_native.contains_any("hello", ["lo"]), True)
+        self.assertIs(_native.sum_ints([2**63-1, 1]), NotImplemented)
+        self.assertIs(_native.sum_lengths(["a"] * 32769), NotImplemented)
+
+    def test_compatibility_unicode_marker(self):
+        from restructuredpython.native_compiler import native_marker
+        import unicodedata
+        source = "_ｒｅｐｙ_ｎａｔｉｖｅ_ｍａｒｋｅｒ_０"
+        self.assertNotIn(native_marker(source), unicodedata.normalize("NFKC", source))
+
+    def test_combined_header_alias_collision_rejected(self):
+        import ast
+        import tempfile
+        from pathlib import Path
+        from restructuredpython.native_compiler import validate_native_bindings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            code = repy.parse(SOURCE)
+        alias = next(node.names[0].asname for node in ast.walk(ast.parse(code))
+                     if isinstance(node, ast.ImportFrom) and node.module == "restructuredpython.native_runtime")
+        with self.assertRaisesRegex(SyntaxError, "collision"):
+            validate_native_bindings(f"{alias} = 3\n" + code)

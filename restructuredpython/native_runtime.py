@@ -3,8 +3,12 @@ import builtins
 import functools
 import os
 import sys
+from types import BuiltinFunctionType
 
-_LEN = builtins.len
+_candidate = builtins.len
+_LEN = (_candidate if isinstance(_candidate, BuiltinFunctionType)
+        and _candidate.__name__ == 'len' and _candidate.__self__ is builtins else None)
+_MONITORING = getattr(sys, 'monitoring', None)
 if os.environ.get("REPY_PURE_PYTHON") == "1":
     _native = None
 else:
@@ -26,12 +30,13 @@ def native_function(kernel):
 
         @functools.wraps(function)
         def call(*args, **kwargs):
-            if (kwargs or len(args) != arity or sys.gettrace() is not None
-                    or sys.getprofile() is not None):
+            if (kwargs or args.__len__() != arity or sys.gettrace() is not None
+                    or sys.getprofile() is not None
+                    or (_MONITORING is not None and any(_MONITORING.get_tool(i) is not None for i in range(6)))):
                 return function(*args, **kwargs)
             # Do not bypass a global or custom builtins override of len.
-            if kernel == "sum_lengths" and function.__globals__.get(
-                    "len", function.__builtins__.get("len")) is not _LEN:
+            if kernel == "sum_lengths" and (_LEN is None or function.__globals__.get(
+                    "len", function.__builtins__.get("len")) is not _LEN):
                 return function(*args)
             result = implementation(*args)
             if result is NotImplemented:

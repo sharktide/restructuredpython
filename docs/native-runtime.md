@@ -30,7 +30,7 @@ compilation rather than silently promising a speedup.
 Exact built-in lists/tuples, strings and integers are optimized. Subclasses,
 iterators, overflow, keyword arguments, tracing/profiling and overridden len
 use the original Python function. Arithmetic never wraps or coerces integers.
-The C kernels hold the GIL and use no user callbacks. REPY_PURE_PYTHON=1 or a
+The C kernels hold the GIL and use no user callbacks. Fast-path work is bounded to 32,768 items and an estimated 8 Mi code-point search budget; larger workloads fall back to interruptible Python. Active Python monitoring also falls back. REPY_PURE_PYTHON=1 or a
 missing extension uses the original function. Opt-in wrappers change function
 introspection and do not promise identical tracing/timing. Do not use this
 as a substitute for authorization or billing correctness tests.

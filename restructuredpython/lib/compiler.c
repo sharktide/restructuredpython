@@ -259,6 +259,9 @@ static PyObject *native_pipeline_positions(PyObject *self, PyObject *mask) {
 /* These kernels operate only on exact built-in objects under the GIL.
  * No user callbacks run on the fast path. NotImplemented means retry the
  * original Python function, including arbitrary-precision arithmetic. */
+#define MAX_KERNEL_ITEMS 32768
+#define MAX_SEARCH_CODEPOINTS (8 * 1024 * 1024)
+
 static Py_ssize_t sequence_size(PyObject *value) {
     if (PyList_CheckExact(value)) {
         return PyList_GET_SIZE(value);
@@ -275,8 +278,11 @@ static PyObject *sequence_item(PyObject *value, Py_ssize_t i) {
 
 static PyObject *native_sum_lengths(PyObject *self, PyObject *value) {
     (void)self;
+    if (PyErr_CheckSignals() < 0) {
+        return NULL;
+    }
     Py_ssize_t n = sequence_size(value);
-    if (n < 0) {
+    if (n < 0 || n > MAX_KERNEL_ITEMS) {
         Py_RETURN_NOTIMPLEMENTED;
     }
     Py_ssize_t total = 0;
@@ -296,8 +302,11 @@ static PyObject *native_sum_lengths(PyObject *self, PyObject *value) {
 
 static PyObject *native_sum_ints(PyObject *self, PyObject *value) {
     (void)self;
+    if (PyErr_CheckSignals() < 0) {
+        return NULL;
+    }
     Py_ssize_t n = sequence_size(value);
-    if (n < 0) {
+    if (n < 0 || n > MAX_KERNEL_ITEMS) {
         Py_RETURN_NOTIMPLEMENTED;
     }
     long long total = 0;
@@ -326,8 +335,16 @@ static PyObject *native_contains_any(PyObject *self, PyObject *args) {
     if (!PyArg_ParseTuple(args, "OO:contains_any", &text, &needles)) {
         return NULL;
     }
+    if (PyErr_CheckSignals() < 0) {
+        return NULL;
+    }
     Py_ssize_t n = sequence_size(needles);
-    if (!PyUnicode_CheckExact(text) || n < 0) {
+    if (!PyUnicode_CheckExact(text) || n < 0 || n > MAX_KERNEL_ITEMS) {
+        Py_RETURN_NOTIMPLEMENTED;
+    }
+    Py_ssize_t text_length = PyUnicode_GET_LENGTH(text);
+    if (text_length > MAX_SEARCH_CODEPOINTS ||
+        (text_length > 0 && n > MAX_SEARCH_CODEPOINTS / text_length)) {
         Py_RETURN_NOTIMPLEMENTED;
     }
     for (Py_ssize_t i = 0; i < n; ++i) {
