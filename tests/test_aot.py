@@ -126,6 +126,21 @@ class AOTTests(unittest.TestCase):
         source.write_bytes(payload)
         dest = self.root / "python-native"
         artifacts = build_module(source, dest)
-        self.assertEqual(self.run_module(dest)[:2], [3, 3])
+        imported = self.run_module(dest)
+        self.assertEqual(imported[:2], [3, 3])
+        self.assertNotEqual(Path(imported[2]).suffix, ".py")
+        self.assertEqual(Path(imported[2]).resolve(), artifacts[1].resolve())
         self.assertEqual(artifacts[0].read_bytes(), payload)
         self.assertEqual(source.read_bytes(), payload)
+
+
+    def test_directive_comments_not_silently_dropped(self):
+        source = self.root / "directives.py"
+        payload = b"# cython: boundscheck=True\nanswer = 2 + 3\n"
+        source.write_bytes(payload)
+        output = self.root / "out"
+        with self.assertRaisesRegex(ValueError, "directives"):
+            build_module(source, output, python_only=True, optimization=2)
+        self.assertFalse(output.exists())
+        paths = build_module(source, output, python_only=True, optimization=0)
+        self.assertEqual(paths[0].read_bytes(), payload)

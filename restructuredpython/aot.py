@@ -8,6 +8,7 @@ import io
 import importlib.machinery
 import keyword
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -74,6 +75,14 @@ def _generated_bytes(source, optimization):
         if optimization is not None and validate_optimization(optimization) != 0:
             encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
             original = data.decode(encoding)
+            # Cython's leading directive comments affect native semantics.
+            # Avoid AST roundtripping when such a source explicitly asks for
+            # optimization: rejecting the combination is safer than dropping
+            # or relocating compiler settings.
+            comments = tokenize.generate_tokens(io.StringIO(original).readline)
+            if any(t.type == tokenize.COMMENT and re.match(r"#\s*(?:cython|distutils)\s*:", t.string)
+                   for t in comments):
+                raise ValueError("AST optimization of Python files with Cython/distutils directives is not supported; use -O0")
             result = optimize_python(original, optimization)
             if result.passes:
                 # ast.unparse removes encoding cookies; generated source is UTF-8.
