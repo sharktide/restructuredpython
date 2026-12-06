@@ -15,5 +15,5 @@ Each of these pages will describe one feature of the reStructuredPython **syntax
    control
    decorators
    headers
-   blocks
    OPTIMIZE
+   convenience-syntax

@@ -15,7 +15,6 @@ reStructuredPython (aka **rePython**) is a superset of Python designed to:
 
 It's designed to look modern, feel powerful, and remain compatible with the Python ecosystem.
 
----
 
 Installation
 ------------
@@ -33,7 +32,6 @@ Make sure ``repy`` and ``repycl`` are now available in your terminal:
    repy -h
    repycl -h
 
----
 
 Writing Your First Program
 --------------------------
@@ -52,11 +50,10 @@ Create a file named `hello.repy`:
         return name
     }
     def say_bye(name) {
-    print(f'Bye {name}')
+        print(f'Bye {name}')
     }
     name |> say_hello |> say_bye
 
----
 
 Transpile or Run
 ----------------
@@ -77,7 +74,6 @@ To compile **and run** the program:
 
 The `repycl` command handles compilation and runtime execution, especially for features like `optimize_loop` and `strict_types`.
 
----
 
 .. Optional: Enable/Disable Features
 .. ---------------------------------
@@ -101,6 +97,6 @@ Next Steps
 ----------
 
 - 📚 Explore the :doc:`Syntax Guide <../reference/Syntax_Guide>` for full syntax support
-- ⚙️ Learn more about :doc:`repy <reference/repy>` and :doc:`repycl <../reference/repycl>`
-- 🚀 Check out some of the :doc:`features <reference/Features/index>`
+- ⚙️ Learn more about :doc:`repy <../reference/repy>` and :doc:`repycl <../reference/repycl>`
+- 🚀 Check out some of the :doc:`features <../reference/Features/index>`
 Happy coding!
