@@ -18,9 +18,14 @@ else:
         _native = None
 
 
-def native_function(kernel):
-    if kernel not in {"sum_lengths", "sum_ints", "contains_any"}:
+def native_function(kernel, field=None):
+    record_kernel = kernel in {"sum_field_lengths", "sum_field_ints"}
+    if kernel not in {"sum_lengths", "sum_ints", "contains_any", "sum_field_lengths", "sum_field_ints"}:
         raise ValueError(f"Unknown native kernel: {kernel}")
+    if record_kernel and (type(field) is not str or len(field) > 128):
+        raise ValueError("Native record kernels require a literal string field of at most 128 characters")
+    if not record_kernel and field is not None:
+        raise ValueError("Unexpected field for native kernel")
 
     def decorate(function):
         implementation = getattr(_native, kernel, None)
@@ -35,10 +40,10 @@ def native_function(kernel):
                     or (_MONITORING is not None and any(_MONITORING.get_tool(i) is not None for i in range(6)))):
                 return function(*args, **kwargs)
             # Do not bypass a global or custom builtins override of len.
-            if kernel == "sum_lengths" and (_LEN is None or function.__globals__.get(
+            if kernel in {"sum_lengths", "sum_field_lengths"} and (_LEN is None or function.__globals__.get(
                     "len", function.__builtins__.get("len")) is not _LEN):
                 return function(*args)
-            result = implementation(*args)
+            result = implementation(args[0], field) if record_kernel else implementation(*args)
             if result is NotImplemented:
                 return function(*args)
             return result

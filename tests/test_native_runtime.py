@@ -127,3 +127,121 @@ class NativeRuntimeTests(unittest.TestCase):
                   "def f(x):\n    return x\n"
                   "alias = _repy_native_dispatch_example\n")
         self.assertEqual(repy.parse(source), source)
+
+
+    def test_record_reductions(self):
+        source = '''
+<OPTIMIZE native=True>
+def count_content(messages) {
+    total = 0
+    for message in messages {
+        total += len(message["content"])
+    }
+    return total
+}
+<OPTIMIZE native=True>
+def sum_usage(records) {
+    total = 0
+    for record in records {
+        total += record["tokens"]
+    }
+    return total
+}
+'''
+        namespace = {}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            exec(repy.parse(source), namespace)
+        count = namespace["count_content"]
+        usage = namespace["sum_usage"]
+        if NATIVE_AVAILABLE:
+            self.assertEqual(count.__repy_native_kernel__, "sum_field_lengths")
+            self.assertEqual(usage.__repy_native_kernel__, "sum_field_ints")
+        self.assertEqual(count([{"content": "😀"}, {"content": "你好"}]), 3)
+        self.assertEqual(count([{"content": b"abc"}]), 3)
+        self.assertEqual(usage([{"tokens": 2**63 - 1}, {"tokens": 1}]), 2**63)
+        self.assertEqual(usage([{"tokens": True}, {"tokens": 2}]), 3)
+        with self.assertRaises(KeyError):
+            count([{"content": "ok"}, {}])
+        class Record(dict):
+            def __getitem__(self, key):
+                return "custom"
+        self.assertEqual(count([Record(content="wrong")]), 6)
+        namespace["len"] = lambda value: 10
+        self.assertEqual(count([{"content": "a"}, {"content": "b"}]), 20)
+
+    @unittest.skipUnless(NATIVE_AVAILABLE, "native extension required")
+    def test_record_kernels_guard_custom_keys_and_large_values(self):
+        from restructuredpython import _native
+        self.assertEqual(_native.sum_field_lengths([{"content": "😀"}], "content"), 1)
+        self.assertEqual(_native.sum_field_ints([{"tokens": 2}, {"tokens": -1}], "tokens"), 1)
+        self.assertIs(_native.sum_field_ints([{"tokens": 2**63}], "tokens"), NotImplemented)
+        self.assertIs(_native.sum_field_lengths([{}], "content"), NotImplemented)
+        events = []
+        class Key(str):
+            def __hash__(self):
+                return str.__hash__(self)
+            def __eq__(self, other):
+                events.append(other)
+                return str.__eq__(self, other)
+        record = {Key("content"): "😀"}
+        events.clear()
+        self.assertIs(_native.sum_field_lengths([record], "content"), NotImplemented)
+        self.assertEqual(events, [])
+        self.assertEqual(len(record["content"]), 1)
+        self.assertTrue(events)
+
+    def test_random_record_differential(self):
+        rng = random.Random(19)
+        source = '''
+<OPTIMIZE native=True>
+def total(values) {
+    result = 0
+    for item in values {
+        result += item["tokens"]
+    }
+    return result
+}
+'''
+        namespace = {}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            exec(repy.parse(source), namespace)
+        for _ in range(200):
+            values = [{"tokens": rng.randint(-10**18, 10**18), "other": "😀"}
+                      for _ in range(rng.randrange(100))]
+            self.assertEqual(namespace["total"](values), sum(v["tokens"] for v in values))
+
+
+    @unittest.skipUnless(NATIVE_AVAILABLE, "native extension required")
+    def test_record_wrapper_dispatches_to_c(self):
+        from restructuredpython import _native
+        source = '''
+<OPTIMIZE native=True>
+def chars(records) {
+    total = 0
+    for item in records {
+        total += len(item["content"])
+    }
+    return total
+}
+<OPTIMIZE native=True>
+def ints(records) {
+    total = 0
+    for item in records {
+        total += item["tokens"]
+    }
+    return total
+}
+'''
+        namespace = {}
+        with patch.object(_native, "sum_field_lengths", wraps=_native.sum_field_lengths) as length_kernel:
+            with patch.object(_native, "sum_field_ints", wraps=_native.sum_field_ints) as int_kernel:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    exec(repy.parse(source), namespace)
+                values = [{"content": "😀", "tokens": 2}]
+                self.assertEqual(namespace["chars"](values), 1)
+                self.assertEqual(namespace["ints"](values), 2)
+                length_kernel.assert_called_once_with(values, "content")
+                int_kernel.assert_called_once_with(values, "tokens")
