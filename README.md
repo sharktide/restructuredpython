@@ -81,6 +81,10 @@ repy repyconfig.toml --mode full --check
 
 Paths are relative to the directory containing `repyconfig.toml`. Individual files use their nearest ancestor config, if present. Explicit loop unrolling is bounded by `max_unroll = 128` (config) or `--max-unroll 512` (CLI override), with a hard factor ceiling of 4096 and a separate expansion budget.
 
+## Runtime optimization (experimental)
+
+Use `repy main.repy -O2` or set `optimization = 2` in `[config]`. The opt-in AST optimizer performs bounded literal folding, constant expression branch simplification and immutable membership lowering. See [optimizer documentation](docs/optimizer.md); runtime improvements must be measured separately from compiler throughput.
+
 ## Native runtime specialization (experimental)
 
 Explicit `<OPTIMIZE native=True>` functions can use guarded native C kernels for supported integer/string reductions and ordered substring matching. See [supported shapes and fallback behavior](docs/native-runtime.md). This is distinct from accelerating the compiler itself.
