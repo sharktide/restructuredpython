@@ -413,6 +413,8 @@ def _apply_pipeline(value, callable_expr):
         call = ast.parse(marked, mode="eval").body
     except SyntaxError as error:
         raise SyntaxError("Invalid pipeline placeholder call") from error
+    if isinstance(call, ast.Await):
+        call = call.value
     if not isinstance(call, ast.Call):
         raise SyntaxError("Pipeline placeholder must be a direct call argument")
     candidates = [*call.args, *(kw.value for kw in call.keywords if kw.arg is not None)]
@@ -488,7 +490,7 @@ def _lower_segment(text, mask, *, statement=False):
     return prefix + value + text[end:]
 
 
-def _lower_group(text, mask, *, statement=False, nesting=0):
+def _lower_group(text, mask, *, statement=False, nesting=0, coalesce=False):
     """Lower pipelines inside balanced bracket groups before their parent.
 
     Separators outside bracket groups delimit independent expressions:
@@ -515,9 +517,8 @@ def _lower_group(text, mask, *, statement=False, nesting=0):
         inner_mask = mask[opening + 1:closing]
         if "|>" not in inner_mask and "??" not in inner_mask:
             continue
-        inner = _lower_group(text[opening + 1:closing], inner_mask, nesting=nesting + 1)
-        if "??" in inner_mask and "??=" not in inner_mask:
-            inner = _coalesce_segment(inner, _lex_source_line([inner], 0, None, None)[0])
+        inner = _lower_group(text[opening + 1:closing], inner_mask, nesting=nesting + 1,
+                             coalesce=mask[opening] == "(")
         text = text[:opening + 1] + inner + text[closing:]
         mask = mask[:opening + 1] + " " * len(inner) + mask[closing:]
 
@@ -541,7 +542,13 @@ def _lower_group(text, mask, *, statement=False, nesting=0):
     result = []
     start = 0
     for stop in [*separators, len(text)]:
-        result.append(_lower_segment(text[start:stop], mask[start:stop], statement=statement))
+        segment, segment_mask = text[start:stop], mask[start:stop]
+        if "??" in segment_mask and "??=" not in segment_mask:
+            if not coalesce or "|>" in segment_mask:
+                raise SyntaxError("?? requires a single-line parenthesized expression; parenthesize pipelines separately")
+            result.append(_coalesce_segment(segment, segment_mask))
+        else:
+            result.append(_lower_segment(segment, segment_mask, statement=statement))
         if stop < len(text):
             result.append(text[stop])
         start = stop + 1

@@ -27,3 +27,5 @@ equivalent Python expression. No temporary locals or hidden lambda scopes
 are introduced. For properties or side-effecting expressions, use an
 explicit assignment first. Parenthesize each nested expression separately.
 Normal Python and quoted operator spellings are unchanged.
+
+Coalescing must occupy one physical line; multiline coalescing is rejected with a diagnostic. Separate comma-delimited arguments or tuple elements retain their shape. Parenthesize pipeline expressions separately from coalescing. Awaited direct-call stages are supported inside async functions.
