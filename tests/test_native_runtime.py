@@ -120,3 +120,10 @@ class NativeRuntimeTests(unittest.TestCase):
                      if isinstance(node, ast.ImportFrom) and node.module == "restructuredpython.native_runtime")
         with self.assertRaisesRegex(SyntaxError, "collision"):
             validate_native_bindings(f"{alias} = 3\n" + code)
+
+
+    def test_plain_python_internal_looking_names_are_not_reserved(self):
+        source = ("from restructuredpython.native_runtime import native_function as _repy_native_dispatch_example\n"
+                  "def f(x):\n    return x\n"
+                  "alias = _repy_native_dispatch_example\n")
+        self.assertEqual(repy.parse(source), source)

@@ -297,6 +297,9 @@ static PyObject *native_sum_lengths(PyObject *self, PyObject *value) {
         }
         total += length;
     }
+    if (PyErr_CheckSignals() < 0) {
+        return NULL;
+    }
     return PyLong_FromSsize_t(total);
 }
 
@@ -325,6 +328,9 @@ static PyObject *native_sum_ints(PyObject *self, PyObject *value) {
             Py_RETURN_NOTIMPLEMENTED;
         }
         total += number;
+    }
+    if (PyErr_CheckSignals() < 0) {
+        return NULL;
     }
     return PyLong_FromLongLong(total);
 }
@@ -357,8 +363,14 @@ static PyObject *native_contains_any(PyObject *self, PyObject *args) {
             return NULL;
         }
         if (contains) {
+            if (PyErr_CheckSignals() < 0) {
+                return NULL;
+            }
             Py_RETURN_TRUE;
         }
+    }
+    if (PyErr_CheckSignals() < 0) {
+        return NULL;
     }
     Py_RETURN_FALSE;
 }

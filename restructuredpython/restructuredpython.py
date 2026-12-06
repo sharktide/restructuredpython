@@ -113,7 +113,10 @@ def compile_header_file(header_filename, mode="classic", *, max_unroll=None):
     """Transpile a header, resolving nested includes inside its source tree."""
     path = Path(header_filename).resolve()
     root = _source_root(path.parent)
-    return validate_native_bindings(_expand_header(path, mode, (), set(), root, _configured_unroll(root, max_unroll)))
+    generated = _expand_header(path, mode, (), set(), root, _configured_unroll(root, max_unroll))
+    if generated == _read_source(path) + "\n":
+        return generated
+    return validate_native_bindings(generated)
 
 
 def process_includes(code, input_file=".", mode="classic", *, include_root=None,
@@ -142,7 +145,11 @@ def parse(source_code, *, filename=".", mode="classic", include_root=None,
     max_unroll = _configured_unroll(root, max_unroll)
     headers, body = process_includes(source_code, filename, mode, include_root=root,
                                     max_unroll=max_unroll)
-    return validate_native_bindings(headers + parse_repython(body, mode, max_unroll=max_unroll))
+    generated = headers + parse_repython(body, mode, max_unroll=max_unroll)
+    # Plain Python must not be subject to compiler-internal name reservations.
+    if generated == source_code.replace("\r\n", "\n").replace("\r", "\n"):
+        return generated
+    return validate_native_bindings(generated)
 
 
 def _output_path(source, output=None):
