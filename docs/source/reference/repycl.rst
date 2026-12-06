@@ -1,14 +1,19 @@
 repycl Command
 ==============
 
-The ``repycl`` command compiles and directly executes reStructuredPython code **with compiler optimizations** in one step.
+Transpile and run a REPY file directly, without writing a generated Python file.
 
 .. code-block:: shell
 
-   repycl path/to/file.repy
+    repycl main.repy
+    repycl main.repy argument --flag
 
-It automatically compiles your code to and then runs it. This is useful for:
+Arguments after the file are forwarded to the script through
+``sys.argv``. The script runs with its own main namespace and can import
+modules next to the source file. Unicode source and input are supported;
+redirected Windows CLI streams default to UTF-8 unless PYTHONIOENCODING
+is explicitly set.
 
-- Running code without transpiling intermediate `.py` files
-- Runtime optimizations and performance testing
-- Debugging optimized loops or runtime decorators
+For programmatic use, call ``restructuredpython.run_file(path, args=[])``.
+It executes in the current interpreter and is not thread-safe.
+Only execute trusted REPY scripts.

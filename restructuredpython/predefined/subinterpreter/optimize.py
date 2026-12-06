@@ -45,11 +45,12 @@ def optimize_loop(
 
             start = time.perf_counter() if profile else None
 
-            fn(*args, **kwargs)
+            result = fn(*args, **kwargs)
 
             if profile:
                 duration = time.perf_counter() - start  # type: ignore
                 print(f"[PROFILE] Loop took {duration:.4f}s")
+            return result
 
         return wrapper
     return decorator
@@ -72,10 +73,7 @@ def optimize_function(profile=False, trace=False, cache=False, parallel=False):
                 start = time.perf_counter()
                 result = fn(*args, **kwargs)  # type: ignore
                 print(
-                    f"[PROFILE] {
-                        original_fn.__name__} took {
-                        time.perf_counter() -
-                        start:.4f}s")
+                    f"[PROFILE] {original_fn.__name__} took {time.perf_counter() - start:.4f}s")
                 return result
             return profiled
 
@@ -86,10 +84,12 @@ def optimize_function(profile=False, trace=False, cache=False, parallel=False):
 
             @functools.wraps(original_fn)
             def traced(*args, **kwargs):
+                previous = sys.gettrace()
                 sys.settrace(tracer)
-                result = fn(*args, **kwargs)  # type: ignore
-                sys.settrace(None)
-                return result
+                try:
+                    return fn(*args, **kwargs)
+                finally:
+                    sys.settrace(previous)
             return traced
 
         return fn

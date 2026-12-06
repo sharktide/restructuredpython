@@ -12,230 +12,216 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""Public compiler API and command-line entry points."""
 import argparse
-import re
-import os
-import tempfile
-from pathlib import Path
-import sys
-import tomllib as toml
 import fnmatch
+import os
+import sys
+import tomllib
+from pathlib import Path
+from importlib.metadata import PackageNotFoundError, version
 
-from .parser import parse_repython
-from .cload import *
-from .tempload import *
-from textformat import *
+from .parser import parse_repython, split_includes
+from .tempload import execute_code_temporarily
 
-__version__ = "2.6.0"
+try:
+    __version__ = version("restructuredpython")
+except PackageNotFoundError:
+    __version__ = "2.6.0"
+
+PREDEFINED_HEADERS_DIR = Path(__file__).resolve().parent / "predefined"
+
+
+def _read_source(path):
+    return Path(path).read_text(encoding="utf-8-sig")
+
+
+def _resolve_header(name, directory):
+    # Only dotted identifiers can resolve to built-in headers.
+    if all(part.isidentifier() for part in name.split(".")):
+        candidate = PREDEFINED_HEADERS_DIR.joinpath(*name.split(".")).with_suffix(".py")
+        if candidate.is_file():
+            return candidate
+    return (directory / name).resolve()
+
+
+def _expand_header(path, mode, stack, seen):
+    path = Path(path).resolve()
+    if path in stack:
+        cycle = " -> ".join(str(item) for item in (*stack, path))
+        raise SyntaxError(f"Circular include: {cycle}")
+    if path in seen:
+        return ""
+    headers, body = _process_includes(_read_source(path), path.parent, mode,
+                                      (*stack, path), seen)
+    seen.add(path)
+    return headers + parse_repython(body, mode) + "\n"
+
+
+def _process_includes(code, directory, mode, stack, seen):
+    includes, body = split_includes(code)
+    headers = []
+    for name in includes:
+        path = _resolve_header(name, directory)
+        if not path.is_file():
+            raise FileNotFoundError(f"Included file {name!r} not found (from {directory})")
+        headers.append(_expand_header(path, mode, stack, seen))
+    return "".join(headers), body
 
 
 def compile_header_file(header_filename, mode="classic"):
-    """Compiles a .cdata file and returns the corresponding Python code."""
-    header_filename = Path(header_filename).resolve()
-    header_filename = str(header_filename)
-    if lib.check_file_exists(header_filename) == 0:
-        raise FileNotFoundError(
-            f"{bcolors.BOLD}{bcolors.FAIL}Header file {header_filename} not found.{bcolors.ENDC}")
-    try:
-        header_code = lib.read_file(header_filename)
-        if not header_code.strip():
-            raise ValueError(
-                f"{bcolors.BOLD}{bcolors.FAIL}Header file {header_filename} is empty.{bcolors.ENDC}")
-    except Exception as e:
-        print(
-            f"{bcolors.WARNING}Error opening file {header_filename}: {e}{bcolors.ENDC}")
-        return ""
-
-    return parse_repython(header_code, mode)
+    """Transpile a header, resolving nested includes relative to that header."""
+    return _expand_header(Path(header_filename), mode, (), set())
 
 
-PREDEFINED_HEADERS_DIR = os.path.join(os.path.dirname(__file__), "predefined")
-
-
-def process_includes(code, input_file, mode="classic"):
-    """Processes #include directives, handling both predefined and user-defined files."""
-    include_pattern = r'\s*include\s+[\'"]([^\'"]+)[\'"]'
-    includes = re.findall(include_pattern, code)
-
-    header_code = ""
-
-    for include in includes:
-        # predefined
-        predefined_path = os.path.join(
-            PREDEFINED_HEADERS_DIR, include.replace(
-                '.', os.sep) + '.py')
-        if lib.check_file_exists(predefined_path):
-            header_code += compile_header_file(predefined_path) + "\n"
-            continue
-        # userdefined
-        if not input_file == ".":
-            if not os.path.isabs(include):
-                include = os.path.join(
-                    os.path.dirname(
-                        os.path.abspath(input_file)),
-                    include)
-
-        if lib.check_file_exists(include):
-            header_code += compile_header_file(include, mode) + "\n"
-        else:
-            print(
-                f"{
-                    bcolors.BOLD}{
-                    bcolors.FAIL}Error: Included file '{include}' not found.{
-                    bcolors.ENDC}")
-            continue
-
-    code_without_includes = re.sub(include_pattern, '', code)
-
-    return header_code, code_without_includes
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Compile REPY files.")
-    parser.add_argument(
-        "filename",
-        nargs="?",
-        help="The REPY file to compile.")
-    parser.add_argument(
-        "-v",
-        "--version",
-        action="store_true",
-        help="Show the version")
-    args = parser.parse_args()
-
-    if args.version:
-        return f"reStructuredPython {__version__} Copyright (c) 2025, Rihaan Meher. Licensed under the Apache License 2.0"
-        sys.exit(0)
-
-    input_file = args.filename
-
-    input_file = str(input_file)
-
-    if input_file == "None":
-        print("Error: Missing one required positional argument: filename. Use the -h or --help flag for help")
-        sys.exit(1)
-
-    if (lib.check_file_exists(input_file) == 0):
-        print(
-            f"{
-                bcolors.BOLD}{
-                bcolors.FAIL}Error: The file {input_file} does not exist.{
-                bcolors.ENDC}")
-        return
-    if input_file.endswith('repyconfig.toml'):
-        data = load_toml_binary(input_file)
-        try:
-            compile_value = data["config"]["compile"]
-        except BaseException:
-            compile_value = "null"
-            raise BaseException(
-                f"{bcolors.BOLD}{bcolors.FAIL}Error reading compile value from config{bcolors.ENDC}")
-        try:
-            exclude_files = data["config"]["exclude"]
-        except BaseException:
-            exclude_files = []
-            print(
-                f"{bcolors.WARNING}[WARNING] No excluded files found in config{bcolors.ENDC}")
-        if compile_value == 'all':
-            extension = ".repy"
-            matching_files = []
-            for dirpath, _, filenames in os.walk("."):
-                for filename in filenames:
-                    if filename.lower().endswith(extension.lower()):
-                        file_path_temp = os.path.join(dirpath, filename)
-                        if any(fnmatch.fnmatch(file_path_temp, pattern)
-                               for pattern in exclude_files):
-                            continue
-                        matching_files.append(file_path_temp)
-            for file_path_z in matching_files:
-                file_path_z = str(file_path_z)
-                with open(file_path_z) as f:
-                    source_code_z = f.read()
-
-                header_code_z, code_without_includes_z = process_includes(
-                    source_code_z, file_path_z)
-
-                python_code_z = parse_repython(code_without_includes_z)
-
-                final_code_z = header_code_z + python_code_z
-
-                output_file_z = os.path.splitext(file_path_z)[0] + '.py'
-
-                lib.write_file(output_file_z, final_code_z)
-
-                print(
-                    f"{bcolors.OKGREEN}Compiled {file_path_z} to {output_file_z}{bcolors.ENDC}")
+def process_includes(code, input_file=".", mode="classic"):
+    """Return compiled includes and the remaining source."""
+    if str(input_file) == ".":
+        directory, stack = Path.cwd(), ()
     else:
-        with open(input_file, 'r') as f:
-            source_code = f.read()
-
-        header_code, code_without_includes = process_includes(
-            source_code, input_file)
-
-        python_code = parse_repython(code_without_includes)
-
-        final_code = header_code + python_code
-
-        output_file = os.path.splitext(input_file)[0] + '.py'
-
-        lib.write_file(output_file, final_code)
-
-        print(
-            f"{
-                bcolors.BOLD}{
-                bcolors.OKGREEN}Compiled {input_file}{
-                bcolors.ENDC}{
-                    bcolors.OKGREEN} --> {output_file}{
-                        bcolors.ENDC}")
+        source = Path(input_file).resolve()
+        directory, stack = source.parent, (source,)
+    return _process_includes(code, directory, mode, stack, set())
 
 
-def launch():
-    parser = argparse.ArgumentParser(description="Preview REPY execution.")
-    parser.add_argument(
-        "filename",
-        nargs="?",
-        help="The REPY file to preview.")
-    parser.add_argument(
-        "-v",
-        "--version",
-        action="store_true",
-        help="Show the version")
-    args = parser.parse_args()
+def parse(source_code, *, filename=".", mode="classic"):
+    """Transpile text without executing it or validating Python syntax."""
+    headers, body = process_includes(source_code, filename, mode)
+    return headers + parse_repython(body, mode)
 
-    if args.version:
-        return f"reStructuredPython {__version__} Copyright (c) 2025, Rihaan Meher. Licensed under the Apache License 2.0"
-        sys.exit(0)
 
-    input_file = args.filename
-    input_file = str(input_file)
+def compile_file(filename, output=None, *, check=False):
+    """Validate and compile a .repy file, returning the output path.
 
-    if input_file == "None":
-        print("Error: Missing one required positional argument: filename. Use the -h or --help flag for help")
-        sys.exit(1)
+    With check=True, no file is written; the returned path is the would-be output.
+    """
+    source = Path(filename)
+    if source.suffix.lower() != ".repy":
+        raise ValueError(f"Expected a .repy source file: {source}")
+    target = Path(output) if output is not None else source.with_suffix(".py")
+    if source.resolve() == target.resolve():
+        raise ValueError("Output must not overwrite the source file")
+    if target.exists() and source.samefile(target):
+        raise ValueError("Output must not overwrite the source file")
+    code = parse(_read_source(source), filename=source)
+    compile(code, str(source), "exec")
+    if not check:
+        target.write_text(code, encoding="utf-8", newline="\n")
+    return target
 
-    if (lib.check_file_exists(input_file) == 0):
-        print(
-            f"{
-                bcolors.BOLD}{
-                bcolors.FAIL}Error: The file {input_file} does not exist.{
-                bcolors.ENDC}")
+
+def compile_project(filename, *, mode=None, check=False):
+    """Compile matching sources using the existing working-directory config rules."""
+    with Path(filename).open("rb") as file:
+        data = tomllib.load(file)
+    config = data.get("config", {})
+    if not isinstance(config, dict):
+        raise ValueError("[config] must be a TOML table")
+    if mode is not None:
+        modes = data.get("modes", {})
+        if not isinstance(modes, dict) or not isinstance(modes.get(mode), dict):
+            raise ValueError(f"Unknown compile mode: {mode}")
+        config = {**config, **modes[mode]}
+    if config.get("compile") != "all":
+        raise ValueError("config.compile must be 'all'")
+    patterns = config.get("exclude", [])
+    if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
+        raise ValueError("config.exclude must be a list of glob strings")
+    patterns = [p.removeprefix("./").replace("\\", "/") for p in patterns]
+
+    def excluded(path):
+        name = path.as_posix()
+        return any(fnmatch.fnmatchcase(name, pattern)
+                   or (pattern.endswith("/") and name.startswith(pattern))
+                   for pattern in patterns)
+
+    files = sorted(p for p in Path(".").rglob("*")
+                   if p.is_file() and p.suffix.lower() == ".repy" and not excluded(p))
+    # Validate every source before starting to write project outputs.
+    for path in files:
+        compile_file(path, check=True)
+    return [compile_file(path) for path in files] if not check else [
+        path.with_suffix(".py") for path in files
+    ]
+
+
+def run_file(filename, args=()):
+    """Transpile and run a script in an isolated main namespace."""
+    source = Path(filename).resolve()
+    if source.suffix.lower() != ".repy":
+        raise ValueError(f"Expected a .repy source file: {source}")
+    code = parse(_read_source(source), filename=source, mode="launch")
+    execute_code_temporarily(code, source, args)
+
+
+def _configure_windows_stdio():
+    """Use UTF-8 for redirected Windows CLI streams, unless explicitly configured."""
+    if os.name != "nt" or os.environ.get("PYTHONIOENCODING"):
         return
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if stream is not None and not stream.isatty() and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
 
-    with open(input_file, 'r') as f:
-        source_code = f.read()
 
-    header_code, code_without_includes = process_includes(
-        source_code, input_file, mode="launch")
+def _version_option(parser):
+    parser.add_argument("-v", "--version", action="version",
+                        version=f"reStructuredPython {__version__}")
 
-    python_code = parse_repython(code_without_includes, mode="launch")
 
-    final_code = header_code + python_code
+def _report_error(error):
+    print(f"repy: {error}", file=sys.stderr)
+    return 1
 
+
+def main(argv=None):
+    """CLI compiler; return an exit status (use compile_file for programmatic calls)."""
+    parser = argparse.ArgumentParser(prog="repy", description="Compile REPY to Python.")
+    _version_option(parser)
+    parser.add_argument("filename", help="A .repy file or repyconfig.toml")
+    parser.add_argument("-o", "--output", help="Output path for a single source")
+    parser.add_argument("--check", action="store_true", help="Validate without writing")
+    parser.add_argument("-q", "--quiet", action="store_true", help="Suppress success output")
+    parser.add_argument("-m", "--mode", help="Named project compile configuration")
+    parser.add_argument("-l", "--launch", action="store_true", help="Run instead of compiling")
+    args = parser.parse_args(argv)
     try:
-        execute_code_temporarily(final_code)
-    except Exception as e:
-        print(f"Error during execution: {e}")
+        if args.launch:
+            if args.output or args.check or args.mode:
+                parser.error("--launch cannot be combined with --output, --check or --mode")
+            _configure_windows_stdio()
+            run_file(args.filename)
+            return 0
+        if Path(args.filename).name == "repyconfig.toml":
+            if args.output:
+                parser.error("--output is only supported for single-file compilation")
+            outputs = compile_project(args.filename, mode=args.mode, check=args.check)
+        else:
+            if args.mode:
+                parser.error("--mode requires repyconfig.toml")
+            outputs = [compile_file(args.filename, args.output, check=args.check)]
+        if not args.quiet:
+            action = "Checked" if args.check else "Compiled"
+            for output in outputs:
+                print(f"{action}: {output}")
+        return 0
+    except (OSError, SyntaxError, UnicodeError, ValueError) as error:
+        return _report_error(error)
+
+
+def launch(argv=None):
+    """Run a REPY script, forwarding arguments and preserving exception tracebacks."""
+    parser = argparse.ArgumentParser(prog="repycl", description="Run a REPY script.")
+    _version_option(parser)
+    parser.add_argument("filename")
+    parser.add_argument("args", nargs=argparse.REMAINDER, help="Arguments for the script")
+    args = parser.parse_args(argv)
+    try:
+        _configure_windows_stdio()
+        run_file(args.filename, args.args)
+    except (OSError, SyntaxError, UnicodeError) as error:
+        return _report_error(error)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

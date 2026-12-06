@@ -12,18 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from .restructuredpython import *
-from .parser import *
+"""reStructuredPython compiler and runtime API."""
+from .check_syntax import check_syntax
+from .parser import parse_repython
+from .restructuredpython import (
+    __version__, compile_file, compile_header_file, compile_project,
+    launch, main, parse, process_includes, run_file,
+)
 
-
-def parse(source_code):
-    header_code, code_without_includes = process_includes(source_code, ".")
-
-    python_code = parse_repython(code_without_includes)
-
-    final_code = header_code + python_code
-
-    return final_code
-
-
-__all__ = ["parse", "check_syntax"]
+__all__ = [
+    "__version__", "check_syntax", "compile_file", "compile_header_file",
+    "compile_project", "launch", "main", "parse", "parse_repython",
+    "process_includes", "run_file",
+]

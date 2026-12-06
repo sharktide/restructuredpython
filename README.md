@@ -1,102 +1,94 @@
-<h1 align="left"> This is reStructuredPython 2 </h1>
+# reStructuredPython
 
-<p align="center">
-    <img src="https://github.com/sharktide/repython-vs/blob/main/icons/icon.png">
-</p>
-<!-- ![logo](https://github.com/sharktide/repython-vs/blob/main/icons/icon.png)
- -->
- 
-<p align="center">
-  <img src="https://github.com/sharktide/restructuredpython/actions/workflows/publish.yml/badge.svg?branch=main" alt="Publish Python Package">
-  <img src="https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsharktide%2Frestructuredpython%2Frefs%2Fheads%2Fmain%2Fpyproject.toml&query=%24.project.version&label=Latest" alt="Latest Version">
-  <a href="https://pepy.tech/projects/restructuredpython">
-    <img src="https://static.pepy.tech/badge/restructuredpython/month" alt="PyPI Downloads">
-  </a>
-  <img src=https://badge.socket.dev/pypi/package/restructuredpython/2.6.0?artifact_id=tar-gz />
+A lightweight Python source-to-source compiler with optional brace blocks, function pipelines, multiline comments, reusable headers, and a direct script launcher.
 
-  <img src="https://www.codefactor.io/repository/github/sharktide/restructuredpython/badge" alt="CodeFactor">
-  <img src="https://img.shields.io/pypi/pyversions/restructuredpython" alt="Python Versions">
-  <img alt="Static Badge" src="https://img.shields.io/badge/license-apache--2.0-red">
-</p>
+[![PyPI](https://img.shields.io/pypi/v/restructuredpython)](https://pypi.org/project/restructuredpython/)
+[![Python](https://img.shields.io/pypi/pyversions/restructuredpython)](https://pypi.org/project/restructuredpython/)
+[![Tests](https://github.com/sharktide/restructuredpython/actions/workflows/PR.yml/badge.svg)](https://github.com/sharktide/restructuredpython/actions/workflows/PR.yml)
+[![License](https://img.shields.io/github/license/sharktide/restructuredpython)](LICENSE)
 
-# 🔷 reStructuredPython — Python, Reimagined
+[Documentation](https://restructuredpython.readthedocs.io) · [Website](https://restructuredpython.rf.gd) · [VS Code extension](https://marketplace.visualstudio.com/items?itemName=RihaanMeher.restructuredpython)
 
-**reStructuredPython** is a superset of Python designed to bring clarity, structure, and modularity to your codebase. It builds on Python’s strengths while introducing powerful features like `header files`, `function chaining`, and `curly-brace blocks`—all without sacrificing readability.
+## Get started
 
----
+Requires Python 3.11 or newer. No external runtime dependencies or C compiler are required.
 
-## 🚀 Why Choose reStructuredPython?
+```sh
+python -m pip install restructuredpython
+```
 
-- ✅ **Readable, Structured Syntax** — Use `{}` braces for control flow, no ambiguous indentation
-- 📦 **Modular Programming** — Split logic into `.repy` and `.cdata` files with easy `include`
-- 🔗 **Function Chaining** — Chain transformations with `|>` for expressive pipelines
-- 📄 **Header Files** — Define reusable APIs and utilities in clean `.cdata` blocks
-- 🛠️ **Custom Compiler** — Compile structured Python into native `.py` code
-- 🌐 **Cross-Platform** — Works anywhere Python runs
+**greetings.cdata**
 
----
-
-## Example
-
-**`mathutils.cdata`**
 ```python
-def square(x) {
-  return x * x
-}
-
-def cube(x) {
-  return x * x * x
-}
-```
-
-**`main.repy`**
-
-```
-include 'mathutils.cdata'
-
 def greet(name) {
-  return "Hello, " + name
-}
-
-if __name__ == '__main__' {
-  name = "Rihaan"
-  print(greet(name))
-
-  x = 5
-  result = x |> square |> cube
-  print("Result:", result)
+    return f"Hello, {name}! 👋"
 }
 ```
 
+**main.repy**
 
-To download the reStructuredPython compiler using the python package index:
+```python
+include 'greetings.cdata'
 
-```shell
-pip install --upgrade restructuredpython
+/* Read a name and transform it through a pipeline. */
+name = input("Your name 🌍: ")
+message = name |> str.strip |> greet
+
+if message {
+    print(message)
+}
 ```
-Download our vscode extension with intellisense support [from the visual studio marketplace](https://marketplace.visualstudio.com/items?itemName=RihaanMeher.restructuredpython)
 
-To use the reStructuredPython compiler:
-
-```shell
-repy path/to/your/file.repy
+```sh
+repy main.repy           # Compile to main.py
+repycl main.repy         # Transpile and run without writing a .py file
+repy --check main.repy   # Validate without writing
+repy main.repy -o app.py # Choose an output file
+python -m restructuredpython --help
 ```
 
-## 📚 Documentation
-Explore the syntax guide, chaining rules, and .cdata structure: 
+Brace blocks still use Python indentation. Existing valid Python is preserved, and REPY syntax is translated to ordinary Python. Source files and headers use UTF-8 (including emoji and non-Latin scripts); UTF-8 BOM and Windows line endings are accepted.
 
-[Docs Home](https://restructuredpython.readthedocs.io)
-[Syntax Guide](https://restructuredpython.readthedocs.io/en/latest/reference/Syntax_Guide.html)
+## Python API
 
-## Contributing
+```python
+import restructuredpython as repy
 
-Please contribute and raise issues! We just started and this is a pioneering project. Fork the repository, make your changes, update the documentation in the docs/* folder, add examples (if applicable) in the tests/.repy and their compiled versions in tests/.py directory as well as in docs/source/tutorials/programs and in docs/source/tutorials/compiled_programs. Once you have ensured all features work of the compiler by test-compiling the other files in tests/.repy/*, make a pull request with the github issue number is applicable, short concise title and description of your changes. Warining: The first paragraph of the pull request description will go to be part of the changelong, so keep it short and clear. PLEASE DO NOT label your changes as a new version. That will be done manually or by a bot.
+code = repy.parse('result = "你好 👋" |> str.upper')
+output = repy.compile_file("main.repy")
+repy.run_file("main.repy", args=["example"])
+```
 
-## Changelog
+`parse()` returns generated source. `compile_file()` validates before writing and returns the output path. `run_file()` executes in the current interpreter with a fresh main namespace; only run scripts you trust.
 
-View the changelog at https://restructuredpython.readthedocs.io/en/latest/changelog.html
+## Project configuration
 
-## Common mistakes
+Create a `repyconfig.toml`:
 
-These mistakes will reslut in a syntax error thrown by the REPY compiler or invalid python.
-View the error index at https://restructuredpython.readthedocs.io/en/latest/compiler/error_index/
+```toml
+[config]
+compile = "all"
+exclude = ["./tests/*", "./docs/*"]
+
+[modes.full]
+exclude = []
+```
+
+```sh
+repy repyconfig.toml
+repy repyconfig.toml --mode full --check
+```
+
+Paths are relative to the working directory, consistent with existing configurations.
+
+## Development
+
+```sh
+python -m pip install .
+python -m unittest discover -s tests -v
+python -m compileall -q restructuredpython
+```
+
+See the [contributing guide](CONTRIBUTING.md), [syntax guide](https://restructuredpython.readthedocs.io/en/latest/reference/Syntax_Guide.html), and [changelog](https://restructuredpython.readthedocs.io/en/latest/changelog.html).
+
+Licensed under [Apache-2.0](LICENSE).

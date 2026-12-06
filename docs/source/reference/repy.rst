@@ -1,78 +1,28 @@
 repy Command
-===============
+============
 
-The ``repy`` command is the original compiler for reStructuredPython.
-
-It takes a `.repy` (reStructuredPython) file and compiles it into standard Python (`.py`) output.
-
-How to use
-----------
+Compile a REPY source into ordinary Python.
 
 .. code-block:: shell
 
-   repy path/to/source.repy
+    repy main.repy
+    repy main.repy --output app.py
+    repy main.repy --check
+    repy repyconfig.toml --mode full
+    repy main.repy --launch
+    python -m restructuredpython --help
 
-This will generate a Python file in the same directory named `source.py`.
+Options:
 
----
+* ``-o / --output``: specify the output path for one source.
+* ``--check``: validate generated Python without writing files.
+* ``-q / --quiet``: suppress success output.
+* ``-m / --mode``: select a named project configuration.
+* ``-l / --launch``: run a script instead of generating a Python file.
+* ``-v / --version``: show the installed version.
 
-Supported Features
-------------------
+The compiler reads UTF-8 source and headers (including UTF-8 BOM and
+CRLF line endings), validates generated Python, and reports failures
+using a nonzero exit status.
 
-✅ The `repy` command processes the following features:
-
-- Function Chaining :doc:`Features/chaining`
-- Multiline Comments :doc:`Features/comments`
-- Optional curly brackets on control loops (like c/cpp/cs/js) :doc:`Features/control`
-- Built-in Decorators :doc:`Builtin_Decorators/index`
-- Header Files :doc:`Features/headers`
-- Regular Python (thats right: regular python is 100% compatible! See :doc:`Features/index` for more info)
-
-❌ The `repy` command **does** not processes the following features:
-
--  Runtime execution (use :doc:`repycl <reference/repycl>` for that)
-
-⚠️ The `repy` command **will** process the following features, but the compiled python will depend on the ``restructuredpython`` module to be installed.
-
-- <OPTIMIZE ...> markers
-
----
-
-.. CLI Options
-.. -----------
-
-.. Optional arguments:
-
-.. - ``-o <file>`` or ``--output <file>``  
-..   Output path for the compiled `.py` file.
-
-.. - ``--check``  
-..   Run syntax checks only; no output file is created.
-
-.. - ``--mode classic|strict``  
-..   Choose a parsing mode (defaults to `classic`).
-
-.. Example:
-
-.. .. code-block:: shell
-
-..    repy my_code.repy --output compiled.py --mode strict
-
-.. ---
-
-When to Use repy vs repycl
----------------------------
-
-Use ``repy`` when:
-
-- You just want to compile `.repy` to `.py`
-- You're integrating with another Python toolchain
-- You're distributing `.py` files
-
-Use ``repycl`` when:
-
-- You want to compile and run in one step
-- You depend on runtime features like optimizations
-- You're using features that need <...> markers (eg. <OPTIMIZE ...>, and don't want to compile
-
-See also: :doc:`repycl <repycl>`
+See :doc:`repycl` for passing command-line arguments to scripts.

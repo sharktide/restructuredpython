@@ -12,22 +12,35 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from .cload import lib, optimize_function, optimize_loop
-from textformat import bcolors
-import tempfile
-import os
-
-exec_globals = {
-    "__name__": "__main__"
-}
+"""Execute compiled code in a fresh main module."""
+import sys
+from pathlib import Path
+from types import ModuleType
 
 
-def execute_code_temporarily(code):
-    """Executes the compiled python code"""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        temp_file_path = os.path.join(tmpdir, "_runtime.rpyt")
-        lib.write_file(temp_file_path, code)
-        try:
-            exec(open(temp_file_path).read(), exec_globals)
-        except Exception as e:
-            print(f"{bcolors.FAIL}Error during execution: {e}")
+def execute_code_temporarily(code, filename="<repy>", args=()):
+    """Execute with script argv and sibling imports; restore interpreter state.
+
+    Like runpy, this changes process-global state and is not thread-safe.
+    Runtime exceptions propagate to the caller.
+    """
+    filename = str(filename)
+    compiled = compile(code, filename, "exec")
+    module = ModuleType("__main__")
+    module.__file__ = filename
+    module.__package__ = None
+    old_main = sys.modules.get("__main__")
+    old_argv = sys.argv
+    old_path = sys.path[:]
+    sys.modules["__main__"] = module
+    sys.argv = [filename, *args]
+    sys.path.insert(0, str(Path(filename).resolve().parent))
+    try:
+        exec(compiled, module.__dict__)
+    finally:
+        sys.argv = old_argv
+        sys.path[:] = old_path
+        if old_main is None:
+            sys.modules.pop("__main__", None)
+        else:
+            sys.modules["__main__"] = old_main
