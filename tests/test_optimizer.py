@@ -91,3 +91,26 @@ class OptimizerTests(unittest.TestCase):
         exec(optimize_python(source, 2).source, after)
         self.assertIsNone(after["f"].__doc__)
         self.assertEqual(before["f"].__annotations__, after["f"].__annotations__)
+
+
+    def test_plain_python_compatibility_default(self):
+        source = (
+            '"""Python source: include and <OPTIMIZE native=True> are text."""\n'
+            'from __future__ import annotations\n'
+            'include = "ordinary Python"\n'
+            'def f(x: 1 + 2):\n'
+            '    values = {"emoji": "😀", "pipe": "|>"}\n'
+            '    return (x in ["a", "b"], 1 < 2, values)\n'
+            'result = f("a")\n'
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ordinary.repy"
+            path.write_text(source, encoding="utf-8")
+            self.assertEqual(repy.parse(source, filename=path), source)
+            target = repy.compile_file(path)
+            self.assertEqual(target.read_text(encoding="utf-8"), source)
+            original, generated = {}, {}
+            exec(source, original)
+            exec(target.read_text(encoding="utf-8"), generated)
+            self.assertEqual(generated["result"], original["result"])
+            self.assertEqual(generated["f"].__annotations__, original["f"].__annotations__)
