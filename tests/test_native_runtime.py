@@ -275,7 +275,7 @@ def chars(records) {
         self.assertEqual(namespace["chars"]([{"message": {"content": {"text": "😀你好"}}}]), 3)
         with self.assertRaises(KeyError):
             namespace["total"]([{"usage": {}}])
-        self.assertEqual(namespace["total"]([{"usage": {"tokens": 2**63}}, {"usage": {"tokens": 1}}]), 2**63)
+        self.assertEqual(namespace["total"]([{"usage": {"tokens": 2**63}}, {"usage": {"tokens": 1}}]), 2**63 + 1)
         class Custom(dict):
             def __getitem__(self, key):
                 return 99
