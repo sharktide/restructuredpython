@@ -61,7 +61,7 @@ def _known_integer(node, bindings, depth=0):
             return _UNKNOWN
         result = {ast.UAdd: operator.pos, ast.USub: operator.neg,
                   ast.Invert: operator.invert}[type(node.op)](value)
-        return result if result.bit_length() <= MAX_INT_BITS else _UNKNOWN
+        return result if type(result) is int and result.bit_length() <= MAX_INT_BITS else _UNKNOWN
     if isinstance(node, ast.BinOp) and type(node.op) in _INTEGER_OPERATORS:
         left = _known_integer(node.left, bindings, depth + 1)
         right = _known_integer(node.right, bindings, depth + 1)
@@ -71,7 +71,7 @@ def _known_integer(node, bindings, depth=0):
             result = _INTEGER_OPERATORS[type(node.op)](left, right)
         except ArithmeticError:
             return _UNKNOWN
-        return result if result.bit_length() <= MAX_INT_BITS else _UNKNOWN
+        return result if type(result) is int and result.bit_length() <= MAX_INT_BITS else _UNKNOWN
     return _UNKNOWN
 
 

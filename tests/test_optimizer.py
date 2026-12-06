@@ -138,7 +138,9 @@ class OptimizerTests(unittest.TestCase):
         source = "def f():\n    a = 9\n    a = a - 12\n    b = -a\n    return b * a\n"
         original, optimized = {}, {}
         exec(source, original)
-        exec(optimize_python(source, 3).source, optimized)
+        result = optimize_python(source, 3)
+        self.assertEqual(result.passes, {"local_integer_propagation": 3})
+        exec(result.source, optimized)
         self.assertEqual(original["f"](), -9)
         self.assertEqual(original["f"](), optimized["f"]())
 
