@@ -485,7 +485,76 @@ static PyObject *native_sum_field_ints(PyObject *self, PyObject *args) {
     return native_sum_fields(args, 0);
 }
 
+
+/* Fuse independent reductions only on exact JSON-like records. No user
+ * callbacks run before fallback; integer overflow cannot change semantics. */
+static PyObject *native_sum_field_pair_ints(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *values, *fields;
+    if (!PyArg_ParseTuple(args, "OO:sum_field_pair_ints", &values, &fields)) {
+        return NULL;
+    }
+    if (!PyTuple_CheckExact(fields) || PyTuple_GET_SIZE(fields) != 2) {
+        Py_RETURN_NOTIMPLEMENTED;
+    }
+    PyObject *keys[2] = {PyTuple_GET_ITEM(fields, 0), PyTuple_GET_ITEM(fields, 1)};
+    for (int j = 0; j < 2; ++j) {
+        if (keys[j] == NULL || !PyUnicode_CheckExact(keys[j]) ||
+            PyUnicode_GET_LENGTH(keys[j]) > 128) {
+            Py_RETURN_NOTIMPLEMENTED;
+        }
+    }
+    if (PyErr_CheckSignals() < 0) {
+        return NULL;
+    }
+    Py_ssize_t n = sequence_size(values);
+    if (n < 0 || n > MAX_RECORDS) {
+        Py_RETURN_NOTIMPLEMENTED;
+    }
+    long long totals[2] = {0, 0};
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        PyObject *record = sequence_item(values, i);
+        if (record == NULL || !PyDict_CheckExact(record) || PyDict_Size(record) > MAX_RECORD_FIELDS) {
+            Py_RETURN_NOTIMPLEMENTED;
+        }
+        Py_ssize_t pos = 0;
+        PyObject *key, *ignored;
+        while (PyDict_Next(record, &pos, &key, &ignored)) {
+            if (!PyUnicode_CheckExact(key)) {
+                Py_RETURN_NOTIMPLEMENTED;
+            }
+        }
+        for (int j = 0; j < 2; ++j) {
+            PyObject *value = PyDict_GetItemWithError(record, keys[j]);
+            if (value == NULL) {
+                if (PyErr_Occurred()) {
+                    return NULL;
+                }
+                Py_RETURN_NOTIMPLEMENTED;
+            }
+            if (!PyLong_CheckExact(value)) {
+                Py_RETURN_NOTIMPLEMENTED;
+            }
+            int overflow = 0;
+            long long number = PyLong_AsLongLongAndOverflow(value, &overflow);
+            if (PyErr_Occurred()) {
+                return NULL;
+            }
+            if (overflow || (number > 0 && totals[j] > LLONG_MAX - number)
+                         || (number < 0 && totals[j] < LLONG_MIN - number)) {
+                Py_RETURN_NOTIMPLEMENTED;
+            }
+            totals[j] += number;
+        }
+    }
+    if (PyErr_CheckSignals() < 0) {
+        return NULL;
+    }
+    return Py_BuildValue("(LL)", totals[0], totals[1]);
+}
+
 static PyMethodDef methods[] = {
+    {"sum_field_pair_ints", native_sum_field_pair_ints, METH_VARARGS, "Fuse two guarded integer record reductions."},
     {"sum_field_lengths", native_sum_field_lengths, METH_VARARGS, "Sum exact string field lengths."},
     {"sum_field_ints", native_sum_field_ints, METH_VARARGS, "Sum exact integer fields with overflow fallback."},
     {"sum_lengths", native_sum_lengths, METH_O, "Sum lengths of exact Unicode strings."},

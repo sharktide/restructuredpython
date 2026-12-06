@@ -308,3 +308,53 @@ def chars(records) {
                 exec(repy.parse(source), namespace)
             self.assertEqual(namespace["total"](values), 7)
             kernel.assert_called_once_with(values, ("usage", "tokens"))
+
+
+    def test_fused_independent_reductions(self):
+        source = '''
+<OPTIMIZE native=True>
+def usage(records) {
+    prompt = 0
+    for row in records {
+        prompt += row["prompt_tokens"]
+    }
+    completion = 0
+    for row in records {
+        completion += row["completion_tokens"]
+    }
+    return prompt, completion
+}
+'''
+        namespace = {}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            exec(repy.parse(source), namespace)
+        fn = namespace["usage"]
+        self.assertEqual(fn([{"prompt_tokens": 2, "completion_tokens": 5}]), (2, 5))
+        self.assertEqual(fn([]), (0, 0))
+        self.assertEqual(fn([{"prompt_tokens": 2**63, "completion_tokens": 1}]), (2**63, 1))
+        with self.assertRaises(KeyError) as error:
+            fn([{"prompt_tokens": 1}, {"completion_tokens": 1}])
+        self.assertEqual(error.exception.args, ("prompt_tokens",))
+        events = []
+        class Custom(dict):
+            def __getitem__(self, key):
+                events.append(key)
+                return 1
+        self.assertEqual(fn([Custom(), Custom()]), (2, 2))
+        self.assertEqual(events, ["prompt_tokens", "prompt_tokens", "completion_tokens", "completion_tokens"])
+        if NATIVE_AVAILABLE:
+            self.assertEqual(fn.__repy_native_kernel__, "sum_field_pair_ints")
+
+    @unittest.skipUnless(NATIVE_AVAILABLE, "native extension required")
+    def test_fused_native_kernel(self):
+        from restructuredpython import _native
+        rng = random.Random(37)
+        for _ in range(200):
+            rows = [{"x": rng.randint(-10000, 10000), "y": rng.randint(-10000, 10000)}
+                    for _ in range(rng.randrange(100))]
+            expected = sum(row["x"] for row in rows), sum(row["y"] for row in rows)
+            self.assertEqual(_native.sum_field_pair_ints(rows, ("x", "y")), expected)
+        self.assertIs(_native.sum_field_pair_ints([{"x": 1}], ("x", "y")), NotImplemented)
+        self.assertIs(_native.sum_field_pair_ints([{"x": 2**63, "y": 1}], ("x", "y")), NotImplemented)
+        self.assertIs(_native.sum_field_pair_ints([{"x": 1, "y": True}], ("x", "y")), NotImplemented)
