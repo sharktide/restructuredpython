@@ -387,8 +387,24 @@ static PyObject *native_sum_fields(PyObject *args, int lengths) {
     if (!PyArg_ParseTuple(args, "OO:sum_fields", &values, &field)) {
         return NULL;
     }
-    if (!PyUnicode_CheckExact(field) || PyUnicode_GET_LENGTH(field) > 128) {
-        Py_RETURN_NOTIMPLEMENTED;
+    PyObject *fields[4];
+    Py_ssize_t depth = 1;
+    if (PyTuple_CheckExact(field)) {
+        depth = PyTuple_GET_SIZE(field);
+        if (depth < 2 || depth > 4) {
+            Py_RETURN_NOTIMPLEMENTED;
+        }
+        for (Py_ssize_t j = 0; j < depth; ++j) {
+            fields[j] = PyTuple_GET_ITEM(field, j);
+        }
+    } else {
+        fields[0] = field;
+    }
+    for (Py_ssize_t j = 0; j < depth; ++j) {
+        if (fields[j] == NULL || !PyUnicode_CheckExact(fields[j])
+            || PyUnicode_GET_LENGTH(fields[j]) > 128) {
+            Py_RETURN_NOTIMPLEMENTED;
+        }
     }
     if (PyErr_CheckSignals() < 0) {
         return NULL;
@@ -407,23 +423,26 @@ static PyObject *native_sum_fields(PyObject *args, int lengths) {
             }
             return NULL;
         }
-        if (!PyDict_CheckExact(record) || PyDict_Size(record) > MAX_RECORD_FIELDS) {
-            Py_RETURN_NOTIMPLEMENTED;
-        }
-        Py_ssize_t position = 0;
-        PyObject *key, *ignored;
-        while (PyDict_Next(record, &position, &key, &ignored)) {
-            if (!PyUnicode_CheckExact(key)) {
+        PyObject *value = record;
+        for (Py_ssize_t j = 0; j < depth; ++j) {
+            if (!PyDict_CheckExact(value) || PyDict_Size(value) > MAX_RECORD_FIELDS) {
                 Py_RETURN_NOTIMPLEMENTED;
             }
-        }
-        PyObject *value = PyDict_GetItemWithError(record, field);
-        if (value == NULL) {
-            if (PyErr_Occurred()) {
-                return NULL;
+            Py_ssize_t position = 0;
+            PyObject *key, *ignored;
+            while (PyDict_Next(value, &position, &key, &ignored)) {
+                if (!PyUnicode_CheckExact(key)) {
+                    Py_RETURN_NOTIMPLEMENTED;
+                }
             }
-            /* Preserve the original KeyError and its traceback via fallback. */
-            Py_RETURN_NOTIMPLEMENTED;
+            value = PyDict_GetItemWithError(value, fields[j]);
+            if (value == NULL) {
+                if (PyErr_Occurred()) {
+                    return NULL;
+                }
+                /* Preserve the original KeyError and traceback via fallback. */
+                Py_RETURN_NOTIMPLEMENTED;
+            }
         }
         if (lengths) {
             if (!PyUnicode_CheckExact(value)) {
