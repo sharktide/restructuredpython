@@ -14,6 +14,7 @@
 
 """Transpile REPY syntax without changing ordinary Python literals."""
 import ast
+import keyword
 import os
 import re
 import token
@@ -141,7 +142,7 @@ def wrap_loops_for_optimization(code, loop_lines):
 
 # Only a terminal brace on a compound statement opens a REPY block.
 _COMPOUND = re.compile(
-    r"^\s*(?:async\s+(?:def|for|with)\b|(?:if|elif|else|for|while|def|"
+    r"^\s*(?:async\s+(?:def|for|with)\b|(?:if|unless|elif|else|for|while|def|"
     r"class|try|except|finally|with|match|case)\b)"
 )
 _INCLUDE = re.compile(r"""^\s*include\s+(['"])(.*?)\1\s*$""")
@@ -195,6 +196,8 @@ def _is_block_open(mask, line):
     text = mask.rstrip()
     if not _COMPOUND.match(text) or not text.endswith("{"):
         return False
+    if re.match(r"^\s*unless\b", text):
+        return _lower_unless(line, mask, len(mask)) is not None
     header = text[:-1].rstrip()
     if _depth_after(header) != 0:
         return False
@@ -327,10 +330,11 @@ def split_includes(code):
     includes = []
     remaining = []
     depth = 0
+    brace_blocks = 0
     for line, mask, comment, continued in _source_lines(code):
         match = _INCLUDE.fullmatch(line[:comment]) if not continued else None
         if depth == 0 and match:
-            if line[:len(line) - len(line.lstrip())]:
+            if brace_blocks or line[:len(line) - len(line.lstrip())]:
                 raise SyntaxError("include directives must be at module level")
             includes.append(match.group(2))
             remaining.append("")
@@ -339,8 +343,10 @@ def split_includes(code):
         stripped = mask.rstrip()
         if not continued:
             if depth == 0 and _is_block_open(mask, line):
+                brace_blocks += 1
                 continue
             if depth == 0 and stripped.strip() == "}":
+                brace_blocks = max(0, brace_blocks - 1)
                 continue
         depth = _depth_after(mask, depth)
     return includes, "\n".join(remaining)
@@ -495,6 +501,67 @@ def _chain_pipeline(line, mask, comment):
     return _lower_group(line[:comment], mask[:comment], statement=True) + line[comment:]
 
 
+
+_UNLESS = re.compile(r"^(\s*)unless[ \t]+")
+_NULL_ASSIGN = re.compile(r"^(\s*)([^\s]+?)[ \t]*\?\?=")
+
+
+def _lower_unless(line, mask, comment):
+    """Lower an explicit negated conditional, keeping evaluation lazy."""
+    match = _UNLESS.match(line)
+    if not match or not mask[match.start():match.start()+len(match.group(1))+6].strip() == 'unless':
+        return None
+    header = mask[:comment].rstrip()
+    if not header.endswith(("{", ":")) or not header[match.end():-1].strip():
+        # A literal-only condition may be masked entirely; inspect raw source.
+        if not header.endswith(("{", ":")) or not line[match.end():len(header)-1].strip():
+            return None
+    stop = len(header) - 1
+    # Do not reinterpret valid Python subscript annotations/assignments
+    # in mixed source. The explicit header must contain an expression.
+    condition_mask = mask[match.end():stop]
+    raw_condition = line[match.end():stop]
+    if _depth_after(condition_mask) != 0:
+        return None
+    condition = _lower_group(raw_condition, condition_mask).strip()
+    try:
+        ast.parse(condition, mode="eval")
+    except SyntaxError:
+        return None
+    suffix = line[stop + 1:]
+    return match.group(1) + "if not (" + condition + ")" + line[stop] + suffix
+
+
+def _lower_null_assignment(line, mask, comment):
+    """Lower a simple-name None-only assignment with a lazy RHS."""
+    if "??=" not in mask:
+        return None
+    match = _NULL_ASSIGN.match(mask)
+    if not match or not match.group(2).isidentifier() or keyword.iskeyword(match.group(2)):
+        raise SyntaxError("??= requires a simple variable name on its left")
+    target = match.group(2)
+    # Reject multiple statements and continuations rather than accidentally
+    # making a following statement conditional.
+    stack = []
+    for char in mask[match.end():comment]:
+        if char in _PAIRS:
+            stack.append(_PAIRS[char])
+        elif char in _PAIRS.values():
+            if not stack or stack.pop() != char:
+                raise SyntaxError("??= requires a balanced single-line expression")
+        elif char == ";" and not stack:
+            raise SyntaxError("??= must be the only statement on its line")
+    if stack or line[:comment].rstrip().endswith("\\"):
+        raise SyntaxError("??= requires a balanced single-line expression")
+    rhs = _lower_group(line[match.end():comment], mask[match.end():comment]).strip()
+    if not rhs:
+        raise SyntaxError("??= requires a right-hand expression")
+    # Parse the assignment, rather than eval mode, to allow tuple RHSs.
+    ast.parse(f"{target} = {rhs}")
+    suffix = " " + line[comment:] if comment < len(line) else ""
+    return f"{match.group(1)}if {target} is None: {target} = {rhs}{suffix}"
+
+
 def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL):
     """Convert REPY source to Python, preserving UTF-8 text and normal Python."""
     if not isinstance(code, str):
@@ -552,6 +619,19 @@ def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL):
                             loop_lines.add(len(modified))
                         modified.append(f"{indent}@{decorator}({pending})")
                     pending = None
+            unless = _lower_unless(line, mask, comment)
+            if unless is not None:
+                if mask[:comment].rstrip().endswith("{"):
+                    # Only the last unmasked character is the block delimiter.
+                    delimiter = len(unless) - len(line[len(mask[:comment].rstrip()):]) - 1
+                    unless = unless[:delimiter] + ":" + unless[delimiter + 1:]
+                    blocks.append(number)
+                modified.append(unless)
+                continue
+            nullable = _lower_null_assignment(line, mask, comment)
+            if nullable is not None:
+                modified.append(nullable)
+                continue
             if _is_block_open(mask, line):
                 brace = mask.rfind("{")
                 header = line[:brace] + ":" + line[brace + 1:]
