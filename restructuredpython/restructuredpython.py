@@ -29,6 +29,7 @@ from .optimizer import optimize_python, validate_optimization
 from .native_compiler import validate_native_bindings
 from .unroll import DEFAULT_MAX_UNROLL, validate_max_unroll
 from .tempload import execute_code_temporarily
+from .source_map import SourceMapResult, SourceLocation
 
 try:
     __version__ = version("restructuredpython")
@@ -96,7 +97,7 @@ def _resolve_header(name, directory, root):
     return candidate
 
 
-def _expand_header(path, mode, stack, seen, root, max_unroll):
+def _expand_header(path, mode, stack, seen, root, max_unroll, origins=None):
     if path in stack:
         cycle = " -> ".join(str(item) for item in (*stack, path))
         raise SyntaxError(f"Circular include: {cycle}")
@@ -105,17 +106,17 @@ def _expand_header(path, mode, stack, seen, root, max_unroll):
     if len(stack) >= _MAX_INCLUDE_DEPTH:
         raise SyntaxError(f"Maximum include depth ({_MAX_INCLUDE_DEPTH}) exceeded")
     headers, body = _process_includes(_read_source(path), path.parent, mode,
-                                      (*stack, path), seen, root, max_unroll)
+                                      (*stack, path), seen, root, max_unroll, origins)
     seen.add(path)
-    return headers + parse_repython(body, mode, max_unroll=max_unroll) + "\n"
+    return headers + _mapped_body(body, mode, max_unroll, path, root, origins) + "\n"
 
 
-def _process_includes(code, directory, mode, stack, seen, root, max_unroll):
+def _process_includes(code, directory, mode, stack, seen, root, max_unroll, origins=None):
     includes, body = split_includes(code)
     headers = []
     for name in includes:
         path = _resolve_header(name, directory, root)
-        headers.append(_expand_header(path, mode, stack, seen, root, max_unroll))
+        headers.append(_expand_header(path, mode, stack, seen, root, max_unroll, origins))
     return "".join(headers), body
 
 
@@ -130,7 +131,7 @@ def compile_header_file(header_filename, mode="classic", *, max_unroll=None, opt
 
 
 def process_includes(code, input_file=".", mode="classic", *, include_root=None,
-                     max_unroll=None):
+                     max_unroll=None, _origins=None):
     """Return compiled headers and source; disallow includes outside include_root."""
     if not isinstance(code, str):
         raise TypeError("source code must be a string")
@@ -144,22 +145,53 @@ def process_includes(code, input_file=".", mode="classic", *, include_root=None,
     if not directory.is_relative_to(root):
         raise ValueError(f"Source is outside the include root: {directory}")
     return _process_includes(code, directory, mode, stack, set(), root,
-                             _configured_unroll(root, max_unroll))
+                             _configured_unroll(root, max_unroll), _origins)
+
+
+def _mapped_body(body, mode, max_unroll, path, root, origins):
+    if origins is None:
+        return parse_repython(body, mode, max_unroll=max_unroll)
+    lines = []
+    result = parse_repython(body, mode, max_unroll=max_unroll, _line_origins=lines)
+    builtin_root = PREDEFINED_HEADERS_DIR.resolve()
+    if path is None:
+        name = '<input>'
+    elif path.is_relative_to(root):
+        name = path.relative_to(root).as_posix()
+    elif path.is_relative_to(builtin_root):
+        name = '@builtin/' + path.relative_to(builtin_root).as_posix()
+    else:
+        raise ValueError('Cannot map a source outside the allowed roots')
+    origins.extend(SourceLocation(name, line) if line is not None else None for line in lines)
+    return result
 
 
 def parse(source_code, *, filename=".", mode="classic", include_root=None,
-          max_unroll=None, optimization=None):
+          max_unroll=None, optimization=None, _origins=None):
     """Transpile text without executing it; includes are confined to the source root."""
     directory = Path.cwd().resolve() if str(filename) == "." else Path(filename).resolve().parent
     root = Path(include_root).resolve() if include_root is not None else _source_root(directory)
     max_unroll = _configured_unroll(root, max_unroll)
     headers, body = process_includes(source_code, filename, mode, include_root=root,
-                                    max_unroll=max_unroll)
-    generated = headers + parse_repython(body, mode, max_unroll=max_unroll)
+                                    max_unroll=max_unroll, _origins=_origins)
+    path = None if str(filename) == '.' else Path(filename).resolve()
+    generated = headers + _mapped_body(body, mode, max_unroll, path, root, _origins)
     # Plain Python must not be subject to compiler-internal name reservations.
     if generated != source_code.replace("\r\n", "\n").replace("\r", "\n"):
         generated = validate_native_bindings(generated)
-    return optimize_python(generated, _configured_optimization(root, optimization)).source
+    result = optimize_python(generated, _configured_optimization(root, optimization)).source
+    if _origins is not None and (result != generated or len(_origins) != len(result.split('\n'))):
+        _origins[:] = [None] * len(result.split('\n'))
+    return result
+
+
+def parse_with_source_map(source_code, *, filename='.', mode='classic', include_root=None,
+                          max_unroll=None, optimization=None):
+    """Compile with conservative generated-line provenance (no execution)."""
+    origins = []
+    generated = parse(source_code, filename=filename, mode=mode, include_root=include_root,
+                      max_unroll=max_unroll, optimization=optimization, _origins=origins)
+    return SourceMapResult(generated, tuple(origins))
 
 
 def _output_path(source, output=None):

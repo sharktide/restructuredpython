@@ -18,11 +18,11 @@ from .parser import parse_repython
 from .optimizer import optimize_python
 from .restructuredpython import (
     __version__, compile_file, compile_header_file, compile_project,
-    launch, main, parse, process_includes, run_file,
+    launch, main, parse, parse_with_source_map, process_includes, run_file,
 )
 
 __all__ = [
     "__version__", "check_syntax", "compile_file", "compile_header_file",
     "compile_project", "launch", "main", "parse", "parse_repython",
-    "process_includes", "run_file", "optimize_python",
+    "process_includes", "run_file", "optimize_python", "parse_with_source_map",
 ]

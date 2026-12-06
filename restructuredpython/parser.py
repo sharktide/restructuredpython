@@ -624,7 +624,7 @@ def _lower_null_assignment(line, mask, comment):
     return f"{match.group(1)}if {target} is None: {target} = {rhs}{suffix}"
 
 
-def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL):
+def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL, _line_origins=None):
     """Convert REPY source to Python, preserving UTF-8 text and normal Python."""
     if not isinstance(code, str):
         raise TypeError("source code must be a string")
@@ -633,6 +633,8 @@ def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL):
     validate_max_unroll(max_unroll)
     code = code.replace("\r\n", "\n").replace("\r", "\n")
     if _is_python(code):
+        if _line_origins is not None:
+            _line_origins.extend(range(1, len(code.split("\n")) + 1))
         return code
     modified = []
     blocks = []
@@ -739,4 +741,14 @@ def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL):
         result = "\n".join(modified)
     if has_unroll:
         result = expand_unroll(result, unroll_marker)
-    return lower_native(result, native_tag) if has_native else result
+    result = lower_native(result, native_tag) if has_native else result
+    if _line_origins is not None:
+        line_count = len(result.split("\n"))
+        # Every syntax-only emission occupies exactly one original line.
+        # Runtime directives can restructure an entire module; mark such
+        # positions unknown until a transformation-aware map exists.
+        if not (imports or has_unroll or has_native) and line_count == len(code.split("\n")):
+            _line_origins.extend(range(1, line_count + 1))
+        else:
+            _line_origins.extend([None] * line_count)
+    return result
