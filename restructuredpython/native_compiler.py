@@ -41,11 +41,18 @@ def _constant(node, value):
 
 
 def _record_field(node, item):
-    if (isinstance(node, ast.Subscript) and _name(node.value, item)
-            and isinstance(node.slice, ast.Constant) and type(node.slice.value) is str
-            and len(node.slice.value) <= 128):
-        return node.slice.value
-    return None
+    keys = []
+    while isinstance(node, ast.Subscript):
+        key = node.slice
+        if (not isinstance(key, ast.Constant) or type(key.value) is not str
+                or len(key.value) > 128 or len(keys) >= 4):
+            return None
+        keys.append(key.value)
+        node = node.value
+    if not keys or not _name(node, item):
+        return None
+    keys.reverse()
+    return keys[0] if len(keys) == 1 else tuple(keys)
 
 
 def _body(fn):
@@ -151,14 +158,23 @@ def lower_native(source, marker):
     return ast.unparse(ast.fix_missing_locations(tree)) + "\n"
 
 
+def _valid_record_field(value):
+    if type(value) is str:
+        return len(value) <= 128
+    return (type(value) is tuple and 2 <= len(value) <= 4
+            and all(type(key) is str and len(key) <= 128 for key in value))
+
+
 def _valid_kernel_arguments(args):
     if not args or not isinstance(args[0], ast.Constant) or type(args[0].value) is not str:
         return False
     if args[0].value in {"sum_lengths", "sum_ints", "contains_any"}:
         return len(args) == 1
     return (args[0].value in {"sum_field_lengths", "sum_field_ints"} and len(args) == 2
-            and isinstance(args[1], ast.Constant) and type(args[1].value) is str
-            and len(args[1].value) <= 128)
+            and ((isinstance(args[1], ast.Constant) and _valid_record_field(args[1].value))
+                 or (isinstance(args[1], ast.Tuple)
+                     and all(isinstance(key, ast.Constant) for key in args[1].elts)
+                     and _valid_record_field(tuple(key.value for key in args[1].elts)))))
 
 
 def validate_native_bindings(source):
