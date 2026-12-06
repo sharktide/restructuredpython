@@ -32,9 +32,9 @@ Security and path resolution
 ----------------------------
 
 Includes are limited to regular source files (``.cdata``, ``.repy`` or
-``.py``) inside the source directory or the configured project root. Nested
+``.py``) inside the nearest configured project root, or the source directory when no config exists. Nested
 includes resolve relative to the including file. Project compilation uses
-its working directory as the root; Python callers may explicitly pass
+the directory containing repyconfig.toml as the root; Python callers may explicitly pass
 ``include_root`` to ``parse`` or ``compile_file``. Bundled dotted headers
 remain available. Paths and symbolic links outside these roots are rejected.
 This is file-path confinement, not a sandbox for executing untrusted code.

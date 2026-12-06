@@ -19,11 +19,12 @@ import re
 import token
 import tokenize
 from .check_syntax import check_syntax
+from .unroll import DEFAULT_MAX_UNROLL, validate_max_unroll, directive_unroll, marker_name, expand_unroll
 
 def wrap_loops_for_optimization(code, loop_lines):
     """
     Rewrites for/while loops with <OPTIMIZE ...> annotations into runtime functions
-    with decorators. Parallel execution is opt-in; unsafe unrolling is rejected.
+    with decorators. Explicit unrolling is handled separately on the AST.
     """
     lines = code.split("\n")
     modified_lines = []
@@ -35,10 +36,6 @@ def wrap_loops_for_optimization(code, loop_lines):
         if i in loop_lines:
             decorator_line = lines[i]
 
-            unroll_match = re.search(r'unroll\s*=\s*(\d+)', decorator_line)
-            unroll_factor = int(unroll_match.group(1)) if unroll_match else 1
-            if unroll_factor > 1:
-                raise SyntaxError("Loop unrolling greater than 1 is not supported until it preserves Python semantics")
             parallel = "parallel=True" in decorator_line.replace(" ", "")
 
             loop_line = lines[i + 1].strip()
@@ -497,12 +494,13 @@ def _chain_pipeline(line, mask, comment):
     return _lower_group(line[:comment], mask[:comment], statement=True) + line[comment:]
 
 
-def parse_repython(code, mode="classic"):
+def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL):
     """Convert REPY source to Python, preserving UTF-8 text and normal Python."""
     if not isinstance(code, str):
         raise TypeError("source code must be a string")
     if mode not in {"classic", "launch"}:
         raise ValueError(f"Unknown compiler mode: {mode}")
+    validate_max_unroll(max_unroll)
     code = code.replace("\r\n", "\n").replace("\r", "\n")
     if _is_python(code):
         return code
@@ -512,6 +510,8 @@ def parse_repython(code, mode="classic"):
     pending = None
     imports = set()
     loop_lines = set()
+    unroll_marker = marker_name(code)
+    has_unroll = False
     for number, (line, mask, comment, continued) in enumerate(_source_lines(code), 1):
         stripped = mask.strip()
         if not continued and depth == 0:
@@ -530,10 +530,17 @@ def parse_repython(code, mode="classic"):
                     decorator = "optimize_function"
                 else:
                     raise SyntaxError(f"OPTIMIZE must precede a loop or function at line {number}")
-                imports.add(decorator)
-                if decorator == "optimize_loop":
-                    loop_lines.add(len(modified))
-                modified.append(f"{indent}@{decorator}({pending})")
+                factor, profile, gct = directive_unroll(pending, max_unroll)
+                if factor > 1:
+                    if decorator != "optimize_loop":
+                        raise SyntaxError("unroll applies only to loops")
+                    modified.append(f"{indent}{unroll_marker}({factor}, {profile}, {gct})")
+                    has_unroll = True
+                else:
+                    imports.add(decorator)
+                    if decorator == "optimize_loop":
+                        loop_lines.add(len(modified))
+                    modified.append(f"{indent}@{decorator}({pending})")
                 pending = None
             if _is_block_open(mask, line):
                 brace = mask.rfind("{")
@@ -575,5 +582,7 @@ def parse_repython(code, mode="classic"):
         lines = raw.split("\n")
         lines.insert(index, "from restructuredpython.predefined.subinterpreter import "
                      + ", ".join(sorted(imports)))
-        return "\n".join(lines)
-    return "\n".join(modified)
+        result = "\n".join(lines)
+    else:
+        result = "\n".join(modified)
+    return expand_unroll(result, unroll_marker) if has_unroll else result

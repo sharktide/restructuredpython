@@ -150,6 +150,94 @@ if True {
             with self.assertRaisesRegex(SyntaxError, "unrolling"):
                 repy.parse("<OPTIMIZE unroll=1000000000>\nfor x in range(3) {\n    pass\n}\n")
 
+    def test_bounded_unroll_preserves_loop_semantics(self):
+        code = '''
+def collect() {
+    result = []
+    <OPTIMIZE unroll=4>
+    for i in range(9, -2, -2) {
+        if i == 7 {
+            continue
+        }
+        result.append((i, "i 😀"))
+        if i == 1 {
+            break
+        }
+    }
+    else {
+        result.append("exhausted")
+    }
+    <OPTIMIZE unroll=3>
+    while len(result) < 7 {
+        result.append(len(result))
+    }
+    else {
+        result.append("done")
+    }
+    return result, i
+}
+'''
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            namespace = {}
+            exec(repy.parse(code), namespace)
+        self.assertEqual(namespace["collect"](),
+                         ([(9, "i 😀"), (5, "i 😀"), (3, "i 😀"), (1, "i 😀"),
+                           4, 5, 6, "done"], 1))
+
+    def test_unroll_exact_iteration_count_and_iterator_order(self):
+        code = '''
+events = []
+def values():
+    for item in range(5):
+        events.append(("yield", item))
+        yield item
+<OPTIMIZE unroll=3>
+for item in values() {
+    events.append(("body", item))
+}
+else {
+    events.append("done")
+}
+<OPTIMIZE unroll=4>
+for never in [] {
+    raise AssertionError("empty loop executed")
+}
+'''
+        namespace = {}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            exec(repy.parse(code), namespace)
+        self.assertEqual(namespace["events"],
+                         [entry for i in range(5) for entry in [("yield", i), ("body", i)]] + ["done"])
+        self.assertNotIn("never", namespace)
+
+    def test_unroll_limit_override_and_budget(self):
+        source = "<OPTIMIZE unroll=256>\nfor i in range(3) {\n    pass\n}\n"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with self.assertRaisesRegex(SyntaxError, "max-unroll"):
+                repy.parse(source, max_unroll=128)
+            compile(repy.parse(source, max_unroll=256), "<unroll>", "exec")
+            with self.assertRaises(ValueError):
+                repy.parse(source, max_unroll=4097)
+            nested = ("<OPTIMIZE unroll=256>\nfor i in range(2) {\n"
+                      "    <OPTIMIZE unroll=256>\n    for j in range(2) {\n"
+                      "        pass\n    }\n}\n")
+            with self.assertRaisesRegex(SyntaxError, "budget"):
+                repy.parse(nested, max_unroll=256)
+
+    def test_unroll_profile_gc_and_parallel_rejection(self):
+        source = "<OPTIMIZE unroll=3, gct=True, profile=True>\nfor i in range(2) {\n    pass\n}\n"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                exec(repy.parse(source), {})
+            self.assertIn("[PROFILE]", out.getvalue())
+            with self.assertRaisesRegex(SyntaxError, "parallel"):
+                repy.parse(source.replace("gct=True", "parallel=True"))
+
     def test_diagnostics(self):
         for source in ("if True {\n    pass", "}", "/* unclosed", "x = 1 |>"):
             with self.subTest(source=source), self.assertRaises(SyntaxError):
@@ -311,6 +399,30 @@ class FileTests(unittest.TestCase):
             os.chdir(self.directory)
             self.assertEqual(repy.compile_project(config), [Path("sub/app.py")])
             self.assertIn("value = 7", Path("sub/app.py").read_text(encoding="utf-8"))
+        finally:
+            os.chdir(old)
+
+    def test_config_directory_is_project_root_and_limit_applies(self):
+        root = self.directory / "project"
+        root.mkdir()
+        config = root / "repyconfig.toml"
+        config.write_text('[config]\ncompile = "all"\nmax_unroll = 256\n', encoding="utf-8")
+        (root / "shared.cdata").write_text("value = 7\n", encoding="utf-8")
+        sub = root / "sub"
+        sub.mkdir()
+        source = sub / "app.repy"
+        source.write_text("include '../shared.cdata'\n<OPTIMIZE unroll=256>\n"
+                          "for i in range(2) {\n    result = value + i\n}\n", encoding="utf-8")
+        old = Path.cwd()
+        try:
+            os.chdir(self.directory)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                self.assertEqual(repy.compile_project(config, check=True), [Path("project/sub/app.py")])
+                self.assertTrue(repy.compile_file(source, check=True).name == "app.py")
+                with self.assertRaises(SyntaxError):
+                    repy.compile_project(config, check=True, max_unroll=64)
+            self.assertEqual(repy.main([str(config), "--check", "--max-unroll", "64"]), 1)
         finally:
             os.chdir(old)
 

@@ -35,7 +35,7 @@ Arguments for <OPTIMIZE ...> on loops include:
 
 - ``cache=False``: Enable memoization for loop-returning functions.
 
-- ``unroll=N``: Values greater than 1 are rejected until a semantics-preserving implementation is available. Earlier implementations could execute extra iterations or expand generated code without a bound.
+- ``unroll=N``: Explicitly unroll synchronous ``for`` and ``while`` loops. The default maximum factor is 128; use ``--max-unroll N`` or ``[config].max_unroll`` to raise it (up to 4096). A separate generated-code budget prevents excessive expansion, including nested loops. The compiler preserves iteration order, break, continue, and loop else; it rejects combining unrolling with active caching or parallel execution. GC and profiling can be combined with unrolling. AST-based expansion may reformat the generated module and introduces temporary internal names. Benchmark the generated program before choosing a large factor.
 
 .. warning::
    **<OPTIMIZE parallel=True> on loops uses multithreading only.** 

@@ -59,7 +59,7 @@ output = repy.compile_file("main.repy")
 repy.run_file("main.repy", args=["example"])
 ```
 
-`parse()` returns generated source. `compile_file()` validates before writing and returns the output path. Output must be a regular `.py` file, not a source file or symbolic link. Includes are confined to the source directory (or an explicitly selected `include_root`); project compilation uses its working directory as the root. Project outputs are staged before replacement, with best-effort rollback if replacement fails. `run_file()` executes trusted scripts in the current interpreter with serialized, fresh main namespaces; it is not a sandbox.
+`parse()` returns generated source. `compile_file()` validates before writing and returns the output path. Output must be a regular `.py` file, not a source file or symbolic link. Includes are confined to the source directory (or an explicitly selected `include_root`); project compilation uses the directory containing repyconfig.toml as the root. Project outputs are staged before replacement, with best-effort rollback if replacement fails. `run_file()` executes trusted scripts in the current interpreter with serialized, fresh main namespaces; it is not a sandbox.
 
 ## Project configuration
 
@@ -79,7 +79,7 @@ repy repyconfig.toml
 repy repyconfig.toml --mode full --check
 ```
 
-Paths are relative to the working directory, consistent with existing configurations.
+Paths are relative to the directory containing `repyconfig.toml`. Individual files use their nearest ancestor config, if present. Explicit loop unrolling is bounded by `max_unroll = 128` (config) or `--max-unroll 512` (CLI override), with a hard factor ceiling of 4096 and a separate expansion budget.
 
 ## Compiler performance
 

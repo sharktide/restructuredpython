@@ -15,6 +15,7 @@ Compile a REPY source into ordinary Python.
 Options:
 
 * ``-o / --output``: specify the output path for one source.
+* ``--max-unroll N``: override the explicit loop unroll factor limit (default 128, ceiling 4096).
 * ``--check``: validate generated Python without writing files.
 * ``-q / --quiet``: suppress success output.
 * ``-m / --mode``: select a named project configuration.
