@@ -53,3 +53,12 @@ const ZERO = pick(0)
         self.assertEqual(repy.parse(text), text)
         _, ns = self.execute('const 变量 = 5\nconstexpr 倍数(x) = x * 2\nconst 答案 = 倍数(变量)\n')
         self.assertEqual(ns["答案"], 10)
+
+
+    def test_reused_tuple_expansion_is_bounded_before_rendering(self):
+        expression = "1"
+        for _ in range(12):
+            expression = "duplicate(" + expression + ")"
+        source = "constexpr duplicate(x) = (x, x, x, x)\nconst VALUE = " + expression
+        with self.assertRaisesRegex(SyntaxError, "budget"):
+            repy.parse(source)

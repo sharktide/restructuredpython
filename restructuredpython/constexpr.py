@@ -48,6 +48,28 @@ def _checked(value):
     raise SyntaxError("Compile-time expression requires bounded immutable values")
 
 
+def _bounded_repr(value):
+    # Count every occurrence, including repeated references to the same tuple,
+    # before rendering. A compact shared tuple graph can otherwise expand
+    # exponentially when serialized.
+    remaining = _MAX_CHARS
+    stack = [(value, 0)]
+    while stack:
+        current, depth = stack.pop()
+        if depth > _MAX_DEPTH:
+            raise SyntaxError("Compile-time constant exceeds depth budget")
+        if type(current) is tuple:
+            remaining -= 2 + 2 * len(current)
+            if remaining < 0:
+                raise SyntaxError("Compile-time constant exceeds output budget")
+            stack.extend((item, depth + 1) for item in current)
+        else:
+            remaining -= len(repr(_checked(current)))
+        if remaining < 0:
+            raise SyntaxError("Compile-time constant exceeds output budget")
+    return repr(value)
+
+
 class _Budget:
     def __init__(self):
         self.remaining = _MAX_NODES
@@ -159,8 +181,6 @@ class CompileTimeContext:
             return f"def {name}({', '.join(params)}): return {text}{suffix}"
         value = self._evaluate(tree, self.constants, _Budget())
         # Limit expanded literal text, including nested tuples reused by name.
-        rendered = repr(value)
-        if len(rendered) > _MAX_CHARS:
-            raise SyntaxError("Compile-time constant exceeds output budget")
+        rendered = _bounded_repr(value)
         self.constants[name] = value
         return f"{name} = {rendered}{suffix}"
