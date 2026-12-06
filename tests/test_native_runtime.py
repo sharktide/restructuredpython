@@ -1,0 +1,129 @@
+import random
+import unittest
+import warnings
+from unittest.mock import patch
+
+import restructuredpython as repy
+from restructuredpython.parser import NATIVE_AVAILABLE
+
+SOURCE = """
+<OPTIMIZE native=True>
+def count_chars(values: list[str]) -> int {
+    total = 0
+    for item in values {
+        total += len(item)
+    }
+    return total
+}
+<OPTIMIZE native=True>
+def sum_ints(values: list[int]) -> int {
+    total = 0
+    for value in values {
+        total += value
+    }
+    return total
+}
+<OPTIMIZE native=True>
+def contains_any(text: str, needles: list[str]) -> bool {
+    for needle in needles {
+        if needle in text {
+            return True
+        }
+    }
+    return False
+}
+"""
+
+
+class NativeRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.namespace = {}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            exec(repy.parse(SOURCE), self.namespace)
+
+    def test_runtime_dispatch_and_unicode(self):
+        fn = self.namespace["count_chars"]
+        if NATIVE_AVAILABLE:
+            self.assertEqual(fn.__repy_native_kernel__, "sum_lengths")
+        self.assertEqual(fn(["😀", "你好", "e\u0301", "\ud800"]), 6)
+        self.assertEqual(fn(values=["hello"]), 5)
+        self.assertEqual(fn(iter(["one", "two"])), 6)
+        self.assertEqual(fn([b"abc"]), 3)
+
+    def test_integer_overflow_and_subclasses(self):
+        fn = self.namespace["sum_ints"]
+        for values in ([], [1, -2, 3], [2**63-1, 1], [-2**63, -1], [10**100, 1], [True, 2], [1.5, 3]):
+            self.assertEqual(fn(values), sum(values))
+        class Custom(int):
+            def __radd__(self, other):
+                return 42
+        self.assertEqual(fn([Custom(1)]), 42)
+
+    def test_dynamic_len_binding(self):
+        fn = self.namespace["count_chars"]
+        self.namespace["len"] = lambda x: 99
+        self.assertEqual(fn(["a", "b"]), 198)
+        del self.namespace["len"]
+        self.assertEqual(fn(["a"]), 1)
+
+    def test_ordered_matching(self):
+        fn = self.namespace["contains_any"]
+        self.assertTrue(fn("你好😀", ["no", "😀"]))
+        self.assertFalse(fn("abc", ["z", "q"]))
+        self.assertTrue(fn("abc", ["a", object()]))
+        with self.assertRaises(TypeError):
+            fn("abc", [object()])
+
+    def test_randomized_equivalence(self):
+        rng = random.Random(17)
+        for _ in range(200):
+            data = [rng.choice(["hello", "😀", "你好", "", "\0"]) for _ in range(rng.randrange(100))]
+            ints = [rng.randint(-10**12, 10**12) for _ in data]
+            self.assertEqual(self.namespace["count_chars"](data), sum(map(len, data)))
+            self.assertEqual(self.namespace["sum_ints"](ints), sum(ints))
+            self.assertEqual(self.namespace["contains_any"]("你好", data), any(x in "你好" for x in data))
+
+    def test_unsupported_patterns_fail(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with self.assertRaisesRegex(SyntaxError, "Unsupported native function"):
+                repy.parse("<OPTIMIZE native=True>\ndef f(x) {\n    return x * 2\n}\n")
+            with self.assertRaisesRegex(SyntaxError, "on its own"):
+                repy.parse(SOURCE.replace("native=True", "native=True, cache=True"))
+
+
+    @unittest.skipUnless(NATIVE_AVAILABLE, "native extension required")
+    def test_kernels_handle_supported_inputs_directly(self):
+        from restructuredpython import _native
+        self.assertEqual(_native.sum_lengths(["😀", "你好"]), 3)
+        self.assertEqual(_native.sum_ints([2, -3, 4]), 3)
+        self.assertIs(_native.contains_any("hello", ["lo"]), True)
+        self.assertIs(_native.sum_ints([2**63-1, 1]), NotImplemented)
+        self.assertIs(_native.sum_lengths(["a"] * 32769), NotImplemented)
+
+    def test_compatibility_unicode_marker(self):
+        from restructuredpython.native_compiler import native_marker
+        import unicodedata
+        source = "_ｒｅｐｙ_ｎａｔｉｖｅ_ｍａｒｋｅｒ_０"
+        self.assertNotIn(native_marker(source), unicodedata.normalize("NFKC", source))
+
+    def test_combined_header_alias_collision_rejected(self):
+        import ast
+        import tempfile
+        from pathlib import Path
+        from restructuredpython.native_compiler import validate_native_bindings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            code = repy.parse(SOURCE)
+        alias = next(node.names[0].asname for node in ast.walk(ast.parse(code))
+                     if isinstance(node, ast.ImportFrom) and node.module == "restructuredpython.native_runtime")
+        with self.assertRaisesRegex(SyntaxError, "collision"):
+            validate_native_bindings(f"{alias} = 3\n" + code)
+
+
+    def test_plain_python_internal_looking_names_are_not_reserved(self):
+        source = ("from restructuredpython.native_runtime import native_function as _repy_native_dispatch_example\n"
+                  "def f(x):\n    return x\n"
+                  "alias = _repy_native_dispatch_example\n")
+        self.assertEqual(repy.parse(source), source)

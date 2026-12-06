@@ -26,6 +26,7 @@ from pathlib import Path
 
 from .parser import parse_repython, split_includes
 from .optimizer import optimize_python, validate_optimization
+from .native_compiler import validate_native_bindings
 from .unroll import DEFAULT_MAX_UNROLL, validate_max_unroll
 from .tempload import execute_code_temporarily
 
@@ -123,6 +124,8 @@ def compile_header_file(header_filename, mode="classic", *, max_unroll=None, opt
     path = Path(header_filename).resolve()
     root = _source_root(path.parent)
     generated = _expand_header(path, mode, (), set(), root, _configured_unroll(root, max_unroll))
+    if generated != _read_source(path) + "\n":
+        generated = validate_native_bindings(generated)
     return optimize_python(generated, _configured_optimization(root, optimization)).source
 
 
@@ -153,6 +156,9 @@ def parse(source_code, *, filename=".", mode="classic", include_root=None,
     headers, body = process_includes(source_code, filename, mode, include_root=root,
                                     max_unroll=max_unroll)
     generated = headers + parse_repython(body, mode, max_unroll=max_unroll)
+    # Plain Python must not be subject to compiler-internal name reservations.
+    if generated != source_code.replace("\r\n", "\n").replace("\r", "\n"):
+        generated = validate_native_bindings(generated)
     return optimize_python(generated, _configured_optimization(root, optimization)).source
 
 

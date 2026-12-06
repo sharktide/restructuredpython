@@ -85,6 +85,10 @@ Paths are relative to the directory containing `repyconfig.toml`. Individual fil
 
 Use `repy main.repy -O2` or set `optimization = 2` in `[config]`. The opt-in AST optimizer performs bounded literal folding, constant expression branch simplification and immutable membership lowering. See [optimizer documentation](docs/optimizer.md); runtime improvements must be measured separately from compiler throughput.
 
+## Native runtime specialization (experimental)
+
+Explicit `<OPTIMIZE native=True>` functions can use guarded native C kernels for supported integer/string reductions and ordered substring matching. See [supported shapes and fallback behavior](docs/native-runtime.md). This is distinct from accelerating the compiler itself.
+
 ## Compiler performance
 
 The C accelerator handles Unicode-aware lexical scanning, delimiter nesting and top-level pipeline detection. Python retains the reference implementation and high-level compiler orchestration. This speeds up transpilation, not the execution of generated Python programs.
