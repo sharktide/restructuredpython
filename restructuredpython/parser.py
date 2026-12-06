@@ -196,6 +196,8 @@ def _is_block_open(mask, line):
     text = mask.rstrip()
     if not _COMPOUND.match(text) or not text.endswith("{"):
         return False
+    if re.match(r"^\s*unless\b", text):
+        return _lower_unless(line, mask, len(mask)) is not None
     header = text[:-1].rstrip()
     if _depth_after(header) != 0:
         return False
@@ -328,10 +330,11 @@ def split_includes(code):
     includes = []
     remaining = []
     depth = 0
+    brace_blocks = 0
     for line, mask, comment, continued in _source_lines(code):
         match = _INCLUDE.fullmatch(line[:comment]) if not continued else None
         if depth == 0 and match:
-            if line[:len(line) - len(line.lstrip())]:
+            if brace_blocks or line[:len(line) - len(line.lstrip())]:
                 raise SyntaxError("include directives must be at module level")
             includes.append(match.group(2))
             remaining.append("")
@@ -340,8 +343,10 @@ def split_includes(code):
         stripped = mask.rstrip()
         if not continued:
             if depth == 0 and _is_block_open(mask, line):
+                brace_blocks += 1
                 continue
             if depth == 0 and stripped.strip() == "}":
+                brace_blocks = max(0, brace_blocks - 1)
                 continue
         depth = _depth_after(mask, depth)
     return includes, "\n".join(remaining)

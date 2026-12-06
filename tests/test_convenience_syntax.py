@@ -89,3 +89,27 @@ if True {
     def test_nested_include_inside_unless_rejected(self):
         with self.assertRaisesRegex(SyntaxError, "module level"):
             repy.parse("unless False {\n    include 'missing.cdata'\n}\n")
+
+
+    def test_mixed_python_annotations_and_dictionary_literals(self):
+        ns = self.run_source('''
+unless: dict = {
+    "x": 1,
+}
+unless True {
+    raise AssertionError("unreachable")
+}
+unless: {
+    "annotation": 1,
+}
+unless ["y"] = {
+    "nested": 2,
+}
+''')
+        self.assertEqual(ns["unless"], {"x": 1, "y": {"nested": 2}})
+        self.assertEqual(ns["__annotations__"]["unless"], {"annotation": 1})
+
+    def test_unindented_include_within_brace_rejected(self):
+        for opener in ("unless False {", "if True {"):
+            with self.subTest(opener=opener), self.assertRaisesRegex(SyntaxError, "module level"):
+                repy.parse(opener + "\ninclude 'missing.cdata'\n    pass\n}\n")
