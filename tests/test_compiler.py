@@ -227,6 +227,16 @@ for never in [] {
             with self.assertRaisesRegex(SyntaxError, "budget"):
                 repy.parse(nested, max_unroll=256)
 
+    def test_nested_unroll_within_budget(self):
+        code = ("result = []\n<OPTIMIZE unroll=3>\nfor i in range(4) {\n"
+                "    <OPTIMIZE unroll=4>\n    for j in range(5) {\n"
+                "        result.append((i, j))\n    }\n}\n")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            namespace = {}
+            exec(repy.parse(code), namespace)
+        self.assertEqual(namespace["result"], [(i, j) for i in range(4) for j in range(5)])
+
     def test_unroll_profile_gc_and_parallel_rejection(self):
         source = "<OPTIMIZE unroll=3, gct=True, profile=True>\nfor i in range(2) {\n    pass\n}\n"
         with warnings.catch_warnings():

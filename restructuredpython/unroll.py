@@ -1,6 +1,7 @@
 """Bounded, scope-preserving loop unrolling for explicit REPY directives."""
 import ast
 import copy
+import unicodedata
 
 DEFAULT_MAX_UNROLL = 128
 HARD_MAX_UNROLL = 4096
@@ -46,6 +47,7 @@ def directive_unroll(options, limit):
 
 
 def marker_name(source):
+    source = unicodedata.normalize("NFKC", source)
     index = 0
     while True:
         name = f"_repy_unroll_marker_{index}"
@@ -57,6 +59,7 @@ def marker_name(source):
 def expand_unroll(source, marker):
     """Expand marked loops without moving their bodies into another scope."""
     tree = ast.parse(source)
+    normalized_source = unicodedata.normalize("NFKC", source)
     serial = 0
     nodes = 0
     size = 0
@@ -66,7 +69,7 @@ def expand_unroll(source, marker):
         while True:
             serial += 1
             prefix = f"{marker}_{serial}"
-            if prefix not in source:
+            if prefix not in normalized_source:
                 return prefix
 
     def marker_factor(node):
@@ -80,8 +83,10 @@ def expand_unroll(source, marker):
         if not isinstance(loop, (ast.For, ast.While)):
             raise SyntaxError("unroll requires a synchronous for or while loop")
         cost = sum(1 for _ in ast.walk(loop)) * factor + factor * 30
-        byte_cost = (len(ast.unparse(loop).encode("utf-8")) + 512) * factor
-        if nodes + cost > MAX_EXPANDED_NODES or size + byte_cost > MAX_EXPANDED_BYTES:
+        if nodes + cost > MAX_EXPANDED_NODES:
+            raise SyntaxError("Loop unrolling exceeds the compiler expansion budget")
+        byte_cost = (len(ast.unparse(ast.fix_missing_locations(loop)).encode("utf-8")) + 512) * factor
+        if size + byte_cost > MAX_EXPANDED_BYTES:
             raise SyntaxError("Loop unrolling exceeds the compiler expansion budget")
         nodes += cost
         size += byte_cost
