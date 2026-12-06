@@ -245,3 +245,66 @@ def ints(records) {
                 self.assertEqual(namespace["ints"](values), 2)
                 length_kernel.assert_called_once_with(values, "content")
                 int_kernel.assert_called_once_with(values, "tokens")
+
+
+    def test_nested_record_fields(self):
+        source = '''
+<OPTIMIZE native=True>
+def total(records) {
+    result = 0
+    for record in records {
+        result += record["usage"]["tokens"]
+    }
+    return result
+}
+<OPTIMIZE native=True>
+def chars(records) {
+    result = 0
+    for record in records {
+        result += len(record["message"]["content"]["text"])
+    }
+    return result
+}
+'''
+        namespace = {}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            generated = repy.parse(source)
+            exec(generated, namespace)
+        self.assertEqual(namespace["total"]([{"usage": {"tokens": 3}}, {"usage": {"tokens": 4}}]), 7)
+        self.assertEqual(namespace["chars"]([{"message": {"content": {"text": "😀你好"}}}]), 3)
+        with self.assertRaises(KeyError):
+            namespace["total"]([{"usage": {}}])
+        self.assertEqual(namespace["total"]([{"usage": {"tokens": 2**63}}, {"usage": {"tokens": 1}}]), 2**63)
+        class Custom(dict):
+            def __getitem__(self, key):
+                return 99
+        self.assertEqual(namespace["total"]([{"usage": Custom(tokens=1)}]), 99)
+
+    @unittest.skipUnless(NATIVE_AVAILABLE, "native extension required")
+    def test_nested_native_kernel_direct_dispatch(self):
+        from restructuredpython import _native
+        values = [{"usage": {"tokens": 3}}, {"usage": {"tokens": 4}}]
+        self.assertEqual(_native.sum_field_ints(values, ("usage", "tokens")), 7)
+        self.assertIs(_native.sum_field_ints(values, ("a",) * 5), NotImplemented)
+        self.assertIs(_native.sum_field_ints(values, ("usage", 1)), NotImplemented)
+        self.assertIs(_native.sum_field_ints([{"usage": None}], ("usage", "tokens")), NotImplemented)
+        events = []
+        class Key(str):
+            def __hash__(self):
+                return str.__hash__(self)
+            def __eq__(self, other):
+                events.append(other)
+                return str.__eq__(self, other)
+        record = {"usage": {Key("tokens"): 1}}
+        events.clear()
+        self.assertIs(_native.sum_field_ints([record], ("usage", "tokens")), NotImplemented)
+        self.assertEqual(events, [])
+        source = "<OPTIMIZE native=True>\ndef total(records) {\n    n = 0\n    for record in records {\n        n += record['usage']['tokens']\n    }\n    return n\n}\n"
+        namespace = {}
+        with patch.object(_native, "sum_field_ints", wraps=_native.sum_field_ints) as kernel:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                exec(repy.parse(source), namespace)
+            self.assertEqual(namespace["total"](values), 7)
+            kernel.assert_called_once_with(values, ("usage", "tokens"))

@@ -4,6 +4,7 @@ import functools
 import os
 import sys
 from types import BuiltinFunctionType
+from .native_compiler import _valid_record_field
 
 _candidate = builtins.len
 _LEN = (_candidate if isinstance(_candidate, BuiltinFunctionType)
@@ -22,8 +23,8 @@ def native_function(kernel, field=None):
     record_kernel = kernel in {"sum_field_lengths", "sum_field_ints"}
     if kernel not in {"sum_lengths", "sum_ints", "contains_any", "sum_field_lengths", "sum_field_ints"}:
         raise ValueError(f"Unknown native kernel: {kernel}")
-    if record_kernel and (type(field) is not str or len(field) > 128):
-        raise ValueError("Native record kernels require a literal string field of at most 128 characters")
+    if record_kernel and not _valid_record_field(field):
+        raise ValueError("Native record kernels require one to four literal string fields of at most 128 characters each")
     if not record_kernel and field is not None:
         raise ValueError("Unexpected field for native kernel")
 
