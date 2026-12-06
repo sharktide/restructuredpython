@@ -114,3 +114,42 @@ class OptimizerTests(unittest.TestCase):
             exec(target.read_text(encoding="utf-8"), generated)
             self.assertEqual(generated["result"], original["result"])
             self.assertEqual(generated["f"].__annotations__, original["f"].__annotations__)
+
+
+    def test_o3_local_integer_propagation(self):
+        source = (
+            "def budget():\n"
+            "    units = 25\n"
+            "    per_unit = 4\n"
+            "    total = units * per_unit\n"
+            "    return total + 1\n"
+        )
+        self.assertEqual(optimize_python(source, 2).source, source)
+        result = optimize_python(source, 3)
+        self.assertEqual(result.passes, {"local_integer_propagation": 2})
+        self.assertIn("total = 100", result.source)
+        self.assertIn("return 101", result.source)
+        original, optimized = {}, {}
+        exec(source, original)
+        exec(result.source, optimized)
+        self.assertEqual(original["budget"](), optimized["budget"]())
+
+    def test_o3_reassignment_and_negative_integers(self):
+        source = "def f():\n    a = 9\n    a = a - 12\n    b = -a\n    return b * a\n"
+        original, optimized = {}, {}
+        exec(source, original)
+        exec(optimize_python(source, 3).source, optimized)
+        self.assertEqual(original["f"](), -9)
+        self.assertEqual(original["f"](), optimized["f"]())
+
+    def test_o3_dynamic_side_effects_not_specialized(self):
+        for source in (
+            "def f(x):\n    a = 2\n    return a + x\n",
+            "def f():\n    a = 2\n    b = dynamic()\n    return a + b\n",
+            "def f():\n    global a\n    a = 2\n    return a + 1\n",
+            "def f():\n    a = 2\n    return a // 0\n",
+            "def f():\n    a = 2\n    return a ** 1000000\n",
+            "async def f():\n    a = 2\n    return a + 1\n",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(optimize_python(source, 3).source, source)
