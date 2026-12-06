@@ -8,6 +8,7 @@
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 #include <string.h>
+#include <limits.h>
 
 static int is_open(Py_UCS4 c) {
     return c == '(' || c == '[' || c == '{';
@@ -254,7 +255,101 @@ static PyObject *native_pipeline_positions(PyObject *self, PyObject *mask) {
     return Py_BuildValue("NN", pipes, position);
 }
 
+
+/* These kernels operate only on exact built-in objects under the GIL.
+ * No user callbacks run on the fast path. NotImplemented means retry the
+ * original Python function, including arbitrary-precision arithmetic. */
+static Py_ssize_t sequence_size(PyObject *value) {
+    if (PyList_CheckExact(value)) {
+        return PyList_GET_SIZE(value);
+    }
+    if (PyTuple_CheckExact(value)) {
+        return PyTuple_GET_SIZE(value);
+    }
+    return -1;
+}
+
+static PyObject *sequence_item(PyObject *value, Py_ssize_t i) {
+    return PyList_CheckExact(value) ? PyList_GET_ITEM(value, i) : PyTuple_GET_ITEM(value, i);
+}
+
+static PyObject *native_sum_lengths(PyObject *self, PyObject *value) {
+    (void)self;
+    Py_ssize_t n = sequence_size(value);
+    if (n < 0) {
+        Py_RETURN_NOTIMPLEMENTED;
+    }
+    Py_ssize_t total = 0;
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        PyObject *item = sequence_item(value, i);
+        if (!PyUnicode_CheckExact(item)) {
+            Py_RETURN_NOTIMPLEMENTED;
+        }
+        Py_ssize_t length = PyUnicode_GET_LENGTH(item);
+        if (length > PY_SSIZE_T_MAX - total) {
+            Py_RETURN_NOTIMPLEMENTED;
+        }
+        total += length;
+    }
+    return PyLong_FromSsize_t(total);
+}
+
+static PyObject *native_sum_ints(PyObject *self, PyObject *value) {
+    (void)self;
+    Py_ssize_t n = sequence_size(value);
+    if (n < 0) {
+        Py_RETURN_NOTIMPLEMENTED;
+    }
+    long long total = 0;
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        PyObject *item = sequence_item(value, i);
+        if (!PyLong_CheckExact(item)) {
+            Py_RETURN_NOTIMPLEMENTED;
+        }
+        int overflow = 0;
+        long long number = PyLong_AsLongLongAndOverflow(item, &overflow);
+        if (PyErr_Occurred()) {
+            return NULL;
+        }
+        if (overflow || (number > 0 && total > LLONG_MAX - number)
+                     || (number < 0 && total < LLONG_MIN - number)) {
+            Py_RETURN_NOTIMPLEMENTED;
+        }
+        total += number;
+    }
+    return PyLong_FromLongLong(total);
+}
+
+static PyObject *native_contains_any(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *text, *needles;
+    if (!PyArg_ParseTuple(args, "OO:contains_any", &text, &needles)) {
+        return NULL;
+    }
+    Py_ssize_t n = sequence_size(needles);
+    if (!PyUnicode_CheckExact(text) || n < 0) {
+        Py_RETURN_NOTIMPLEMENTED;
+    }
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        PyObject *needle = sequence_item(needles, i);
+        if (!PyUnicode_CheckExact(needle)) {
+            Py_RETURN_NOTIMPLEMENTED;
+        }
+        int contains = PyUnicode_Contains(text, needle);
+        if (contains < 0) {
+            return NULL;
+        }
+        if (contains) {
+            Py_RETURN_TRUE;
+        }
+    }
+    Py_RETURN_FALSE;
+}
+
 static PyMethodDef methods[] = {
+    {"sum_lengths", native_sum_lengths, METH_O, "Sum lengths of exact Unicode strings."},
+    {"sum_ints", native_sum_ints, METH_O, "Guarded signed integer reduction."},
+    {"contains_any", native_contains_any, METH_VARARGS, "Ordered Unicode substring search."},
     {"lex_line", native_lex_line, METH_VARARGS, "Mask strings and comments with code-point offsets."},
     {"depth_after", native_depth_after, METH_VARARGS, "Scan delimiter nesting."},
     {"pipeline_positions", native_pipeline_positions, METH_O, "Find top-level pipeline and assignment offsets."},
