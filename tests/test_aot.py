@@ -88,6 +88,8 @@ class AOTTests(unittest.TestCase):
 
     def test_dotted_artifact_tree(self):
         dest = self.root / "dotted"
-        paths = build_module(self.source, dest, module="pkg.demo", python_only=True)
+        with self.assertRaisesRegex(ValueError, "overlay"):
+            build_module(self.source, dest, module="pkg.demo", python_only=True)
+        paths = build_module(self.source, dest, module="pkg.demo", python_only=True, overlay=True)
         self.assertEqual(paths, [dest / "pkg" / "demo.py"])
         self.assertFalse((dest / "pkg" / "__init__.py").exists())

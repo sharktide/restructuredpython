@@ -25,7 +25,7 @@ Safety checks are enabled in our default directives; trusted source can
 override them. Cython builds and source are trusted build inputs, not a sandbox.
 Never build untrusted code with this command.
 
-Dotted module names produce an artifact tree for overlaying into the existing application's package tree. They do not create package initializers; a regular package on another import path may take precedence over a standalone namespace directory. For a standalone build use a flat module name.
+Dotted module names require explicit `--overlay` (API `overlay=True`) and produce an artifact tree for overlaying into the existing application's package tree. They do not create package initializers; a regular package on another import path may take precedence over a standalone namespace directory. For a standalone build use a flat module name.
 
 Build in CI or a container builder and copy only the artifacts to production. The destination is reserved only after a successful build; publication into that new directory is not a filesystem-wide atomic transaction.
 The production runtime does not need a C compiler or Cython for ordinary

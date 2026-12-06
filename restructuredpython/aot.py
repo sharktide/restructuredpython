@@ -59,7 +59,7 @@ def _build_extension(module, source, build, output, typed):
     return binary
 
 
-def build_module(filename, output_dir, *, module=None, typed=False, python_only=False):
+def build_module(filename, output_dir, *, module=None, typed=False, python_only=False, overlay=False):
     """Build one trusted source into a new output directory; return artifact paths.
 
     The destination must not exist. Build in a sibling temporary directory,
@@ -70,6 +70,8 @@ def build_module(filename, output_dir, *, module=None, typed=False, python_only=
         raise ValueError("Expected a regular .repy source file")
     module = source.stem if module is None else module
     parts = _module_parts(module)
+    if len(parts) > 1 and not overlay:
+        raise ValueError("Dotted modules require --overlay: copy artifacts into the existing package tree")
     destination = Path(output_dir).absolute()
     if destination.exists() or destination.is_symlink():
         raise FileExistsError(f"Output directory already exists: {destination}")
@@ -111,12 +113,13 @@ def main(argv=None):
     cli.add_argument("filename")
     cli.add_argument("--output-dir", required=True, help="A new output directory")
     cli.add_argument("--module", help="Dotted Python import name (default: source stem)")
+    cli.add_argument("--overlay", action="store_true", help="Emit a dotted module for overlay into an existing package tree")
     cli.add_argument("--typed", action="store_true", help="Opt into Cython annotation typing (may change semantics)")
     cli.add_argument("--python-only", action="store_true", help="Emit just the generated Python fallback")
     args = cli.parse_args(argv)
     try:
         files = build_module(args.filename, args.output_dir, module=args.module,
-                             typed=args.typed, python_only=args.python_only)
+                             typed=args.typed, python_only=args.python_only, overlay=args.overlay)
     except Exception as error:
         print(f"repy-aot: {error}", file=sys.stderr)
         return 1
