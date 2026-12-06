@@ -3,6 +3,8 @@ import argparse
 import cProfile
 import json
 import math
+import os
+import tempfile
 import pstats
 import sys
 from pathlib import Path
@@ -25,7 +27,7 @@ def _project_rows(stats, root):
             # Do not resolve relative interpreter or stdlib pseudo-paths.
             continue
         path = path.resolve()
-        if not path.is_relative_to(root) or path.suffix not in {".py", ".repy"}:
+        if not path.is_relative_to(root) or path.suffix.lower() not in {".py", ".repy"}:
             continue
         rows.append({
             "file": path.relative_to(root).as_posix(), "line": line,
@@ -37,18 +39,34 @@ def _project_rows(stats, root):
     return rows[:MAX_REPORT_ROWS]
 
 
-def record_profile(filename, args=()):
-    """Profile execution, not compilation. Only run trusted local programs."""
+def _record_profile(filename, args=()):
+    if sys.getprofile() is not None:
+        raise RuntimeError("Cannot record a profile while another profiler is active")
     source, compiled = _prepare_run(filename)
     root = _source_root(source.parent)
     profiler = cProfile.Profile()
-    profiler.runcall(execute_code_temporarily, compiled, source, args)
+    script_exit = None
+    try:
+        profiler.runcall(execute_code_temporarily, compiled, source, args)
+    except SystemExit as error:
+        script_exit = error
     stats = pstats.Stats(profiler)
     return {
         "schema_version": 1,
+        "scope": "calling_thread",
+        "execution_backend": "python_fallback_for_repy_native_kernels",
+        "locations": "generated_python_in_entrypoint_or_imported_file",
         "total_seconds": stats.total_tt,
         "functions": _project_rows(stats, root),
-    }
+    }, script_exit
+
+
+def record_profile(filename, args=()):
+    """Profile execution, not compilation; only run trusted local programs."""
+    report, script_exit = _record_profile(filename, args)
+    if script_exit is not None:
+        raise script_exit
+    return report
 
 
 def select_hotspots(report, *, limit=20, min_calls=1):
@@ -91,9 +109,48 @@ def write_profile(path, report):
     payload = json.dumps(report, ensure_ascii=True, allow_nan=False, indent=2) + "\n"
     if len(payload.encode("utf-8")) > MAX_REPORT_BYTES:
         raise ValueError("Profile report exceeds size limit")
-    # Never replace an existing report or follow an existing symbolic link.
-    with Path(path).open("x", encoding="utf-8") as file:
-        file.write(payload)
+    path = Path(path).absolute()
+    _claim_profile(path)
+    try:
+        _publish_profile(path, payload)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
+def _claim_profile(path):
+    # Exclusive creation prevents concurrent profiling invocations from running
+    # the same workload. Mode 0600 is enforced on POSIX; Windows uses directory ACLs.
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.close(fd)
+
+
+def _publish_profile(path, payload):
+    # The destination is our exclusively created reservation. Prepare the
+    # complete report before replacing it; assume a trusted output directory.
+    fd, temporary = tempfile.mkstemp(prefix=".repy-profile-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            file.write(payload)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def _record_to_path(filename, args, path):
+    _claim_profile(path)
+    try:
+        report, script_exit = _record_profile(filename, args)
+        payload = json.dumps(report, ensure_ascii=True, allow_nan=False, indent=2) + "\n"
+        if len(payload.encode("utf-8")) > MAX_REPORT_BYTES:
+            raise ValueError("Profile report exceeds size limit")
+        _publish_profile(path, payload)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return script_exit
 
 
 def read_profile(path):
@@ -116,23 +173,22 @@ def main(argv=None):
     plan.add_argument("--limit", type=int, default=20)
     plan.add_argument("--min-calls", type=int, default=1)
     args = cli.parse_args(argv)
-    try:
-        if args.command == "record":
-            output = Path(args.output).absolute()
-            if output.exists() or output.is_symlink():
-                raise FileExistsError(f"Profile already exists: {output}")
-            if not output.parent.is_dir():
-                raise ValueError("Profile output parent must exist")
-            report = record_profile(args.filename, args.args)
-            write_profile(output, report)
-            print(output)
-        else:
+    if args.command == "record":
+        output = Path(args.output).absolute()
+        # Report filesystem/setup errors with their tracebacks as well as
+        # application errors; never swallow the application's failing frame.
+        script_exit = _record_to_path(args.filename, args.args, output)
+        print(output)
+        if script_exit is not None:
+            raise script_exit
+    else:
+        try:
             candidates = select_hotspots(read_profile(args.profile), limit=args.limit,
                                          min_calls=args.min_calls)
             print(json.dumps(candidates, ensure_ascii=True, allow_nan=False, indent=2))
-    except (OSError, ValueError, SyntaxError, RuntimeError) as error:
-        print(f"repy-profile: {error}", file=sys.stderr)
-        return 1
+        except (OSError, ValueError, SyntaxError, RuntimeError) as error:
+            print(f"repy-profile: {error}", file=sys.stderr)
+            return 1
     return 0
 
 

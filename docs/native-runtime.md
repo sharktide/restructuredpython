@@ -36,3 +36,5 @@ introspection and do not promise identical tracing/timing. Do not use this
 as a substitute for authorization or billing correctness tests.
 
 Do not combine native=True with other OPTIMIZE options or decorators.
+
+The GIL stays held for short, bounded kernels over borrowed references from mutable Python lists. Releasing it mid-scan would permit concurrent list mutation and unsafe borrowed-pointer access. Pending signals are checked before and after bounded fast paths, not while borrowing objects; larger workloads use the original Python implementation.
