@@ -11,7 +11,7 @@ A lightweight Python source-to-source compiler with optional brace blocks, funct
 
 ## Get started
 
-Requires Python 3.11 or newer. No external runtime dependencies or C compiler are required.
+Requires Python 3.11 or newer. Prebuilt CPython wheels include the C compiler accelerator. No external runtime dependencies are required; source installs can fall back to Python if a C compiler is unavailable.
 
 ```sh
 python -m pip install restructuredpython
@@ -81,10 +81,16 @@ repy repyconfig.toml --mode full --check
 
 Paths are relative to the working directory, consistent with existing configurations.
 
+## Compiler performance
+
+The C accelerator handles Unicode-aware lexical scanning, delimiter nesting and top-level pipeline detection. Python retains the reference implementation and high-level compiler orchestration. This speeds up transpilation, not the execution of generated Python programs.
+
+To force the reference backend, set `REPY_PURE_PYTHON=1` before importing the package. To measure both backends on identical generated source, install the native extension and run `python benchmarks/compiler.py --blocks 5000`. The benchmark reports both scanner-only and end-to-end transpilation throughput.
+
 ## Development
 
 ```sh
-python -m pip install .
+python -m pip install -e .
 python -m unittest discover -s tests -v
 python -m compileall -q restructuredpython
 ```

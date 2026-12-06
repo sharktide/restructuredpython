@@ -1,0 +1,75 @@
+"""Compare C and reference scans and full compiler throughput on identical input.
+
+Run after installing a native build:
+    python benchmarks/compiler.py --blocks 5000
+No absolute performance threshold: machine and Python version affect results.
+"""
+import argparse
+import statistics
+import timeit
+from unittest.mock import patch
+
+from restructuredpython import parser
+
+
+def median_seconds(fn, repeat):
+    return statistics.median(timeit.repeat(fn, repeat=repeat, number=1))
+
+
+def main():
+    cli = argparse.ArgumentParser()
+    cli.add_argument("--blocks", type=int, default=5000)
+    cli.add_argument("--repeat", type=int, default=5)
+    args = cli.parse_args()
+    if args.blocks < 1 or args.repeat < 1:
+        cli.error("blocks and repeat must be positive")
+    if not parser.NATIVE_AVAILABLE:
+        cli.error("native extension unavailable; install a native build first")
+    block = '''if True {
+    message = "你好 👋" |> str.strip |> str.upper
+    data = {"key": message, "numbers": [1, 2, 3]}
+    result = f"{data}"  # keep |> unchanged
+}
+'''
+    code = block * args.blocks
+    lines = code.split("\n")
+
+    def scan(lex, depth, pipeline):
+        for line in lines:
+            mask, _, _ = lex(line)
+            depth(mask)
+            if "|>" in mask:
+                pipeline(mask)
+
+    native = parser.parse_repython(code)
+    compile(native, "<benchmark>", "exec")
+    native_scan = median_seconds(
+        lambda: scan(parser._lex_line, parser._depth_after, parser._pipeline_positions),
+        args.repeat,
+    )
+    native_compile = median_seconds(lambda: parser.parse_repython(code), args.repeat)
+
+    with patch.multiple(parser, _lex_line=parser._lex_line_python,
+                        _depth_after=parser._depth_after_python,
+                        _pipeline_positions=parser._pipeline_positions_python):
+        reference = parser.parse_repython(code)
+        if native != reference:
+            raise AssertionError("native and Python outputs differ")
+        python_scan = median_seconds(
+            lambda: scan(parser._lex_line, parser._depth_after, parser._pipeline_positions),
+            args.repeat,
+        )
+        python_compile = median_seconds(lambda: parser.parse_repython(code), args.repeat)
+
+    print(f"Input: {len(lines):,} lines; {len(code.encode('utf-8')):,} UTF-8 bytes")
+    print(f"{'Operation':<24} {'Python (s)':>12} {'C (s)':>12} {'Speedup':>10}")
+    for label, reference_time, native_time in (
+        ("Lexical/structural scan", python_scan, native_scan),
+        ("Full transpilation", python_compile, native_compile),
+    ):
+        print(f"{label:<24} {reference_time:>12.6f} {native_time:>12.6f} "
+              f"{reference_time / native_time:>9.2f}x")
+
+
+if __name__ == "__main__":
+    main()

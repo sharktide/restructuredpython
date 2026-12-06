@@ -1,0 +1,275 @@
+/* Copyright 2025 Rihaan Meher
+ * Licensed under the Apache License, Version 2.0.
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * CPython accelerator for REPY's Unicode-aware lexical and structural scans.
+ * All offsets are Unicode code-point offsets, not UTF-8 byte offsets.
+ */
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+#include <string.h>
+
+static int is_open(Py_UCS4 c) {
+    return c == '(' || c == '[' || c == '{';
+}
+
+static int is_close(Py_UCS4 c) {
+    return c == ')' || c == ']' || c == '}';
+}
+
+static int assignment_prefix(Py_UCS4 c) {
+    switch (c) {
+        case '=': case '!': case '<': case '>': case ':':
+        case '+': case '-': case '*': case '/': case '%':
+        case '@': case '&': case '|': case '^':
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+/* Allocate a mutable code-unit buffer lazily. Do not mutate Python strings:
+ * PyUnicode_FromKindAndData canonicalizes the result when masked text no
+ * longer needs the original Unicode storage width. */
+static int mask_range(void **mask, PyObject *line, Py_ssize_t n,
+                      Py_ssize_t start, Py_ssize_t end) {
+    int kind = PyUnicode_KIND(line);
+    if (*mask == NULL) {
+        if ((size_t)n > (size_t)PY_SSIZE_T_MAX / (size_t)kind) {
+            PyErr_NoMemory();
+            return -1;
+        }
+        size_t bytes = (size_t)n * (size_t)kind;
+        *mask = PyMem_Malloc(bytes);
+        if (*mask == NULL) {
+            PyErr_NoMemory();
+            return -1;
+        }
+        memcpy(*mask, PyUnicode_DATA(line), bytes);
+    }
+    for (Py_ssize_t i = start; i < end; ++i) {
+        PyUnicode_WRITE(kind, *mask, i, ' ');
+    }
+    return 0;
+}
+
+static int quote_at(int kind, const void *data, Py_ssize_t n,
+                    Py_ssize_t i, Py_UCS4 quote, Py_ssize_t count) {
+    if (count > n - i) {
+        return 0;
+    }
+    for (Py_ssize_t j = 0; j < count; ++j) {
+        if (PyUnicode_READ(kind, data, i + j) != quote) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static PyObject *native_lex_line(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *line;
+    PyObject *state = Py_None;
+    if (!PyArg_ParseTuple(args, "U|O:lex_line", &line, &state)) {
+        return NULL;
+    }
+    Py_ssize_t n = PyUnicode_GetLength(line);
+    if (n < 0) {
+        return NULL;
+    }
+    int kind = PyUnicode_KIND(line);
+    const void *data = PyUnicode_DATA(line);
+    Py_UCS4 quote = 0;
+    Py_ssize_t quote_len = 0;
+    if (state != Py_None) {
+        if (!PyUnicode_Check(state)) {
+            PyErr_SetString(PyExc_TypeError, "quote must be a string or None");
+            return NULL;
+        }
+        quote_len = PyUnicode_GetLength(state);
+        if (quote_len != 1 && quote_len != 3) {
+            PyErr_SetString(PyExc_ValueError, "invalid quote state");
+            return NULL;
+        }
+        quote = PyUnicode_ReadChar(state, 0);
+        if ((quote != '\'' && quote != '"') ||
+            !quote_at(PyUnicode_KIND(state), PyUnicode_DATA(state),
+                      quote_len, 0, quote, quote_len)) {
+            PyErr_SetString(PyExc_ValueError, "invalid quote state");
+            return NULL;
+        }
+    }
+
+    void *mask = NULL;
+    Py_ssize_t comment = n;
+    Py_ssize_t i = 0;
+    while (i < n) {
+        Py_UCS4 c = PyUnicode_READ(kind, data, i);
+        if (quote_len) {
+            if (c == '\\') {
+                Py_ssize_t end = i + (n - i > 1 ? 2 : 1);
+                if (mask_range(&mask, line, n, i, end) < 0) {
+                    goto error;
+                }
+                i = end;
+            } else if (c == quote &&
+                       quote_at(kind, data, n, i, quote, quote_len)) {
+                if (mask_range(&mask, line, n, i, i + quote_len) < 0) {
+                    goto error;
+                }
+                i += quote_len;
+                quote_len = 0;
+            } else {
+                /* Skip an entire run of literal characters at once. */
+                Py_ssize_t end = i + 1;
+                while (end < n) {
+                    Py_UCS4 next = PyUnicode_READ(kind, data, end);
+                    if (next == '\\' || next == quote) {
+                        break;
+                    }
+                    ++end;
+                }
+                if (mask_range(&mask, line, n, i, end) < 0) {
+                    goto error;
+                }
+                i = end;
+            }
+        } else if (c == '#') {
+            comment = i;
+            if (mask_range(&mask, line, n, i, n) < 0) {
+                goto error;
+            }
+            break;
+        } else if (c == '\'' || c == '"') {
+            quote = c;
+            quote_len = quote_at(kind, data, n, i, quote, 3) ? 3 : 1;
+            if (mask_range(&mask, line, n, i, i + quote_len) < 0) {
+                goto error;
+            }
+            i += quote_len;
+        } else {
+            ++i;
+        }
+    }
+    if (quote_len == 1 && (n == 0 || PyUnicode_READ(kind, data, n - 1) != '\\')) {
+        quote_len = 0;
+    }
+    PyObject *next_state;
+    if (quote_len) {
+        char text[4] = {0, 0, 0, 0};
+        for (Py_ssize_t j = 0; j < quote_len; ++j) {
+            text[j] = (char)quote;
+        }
+        next_state = PyUnicode_FromStringAndSize(text, quote_len);
+    } else {
+        next_state = Py_NewRef(Py_None);
+    }
+    if (next_state == NULL) {
+        goto error;
+    }
+    PyObject *result = mask ? PyUnicode_FromKindAndData(kind, mask, n) : Py_NewRef(line);
+    PyMem_Free(mask);
+    if (result == NULL) {
+        Py_DECREF(next_state);
+        return NULL;
+    }
+    return Py_BuildValue("NNn", result, next_state, comment);
+error:
+    PyMem_Free(mask);
+    return NULL;
+}
+
+static PyObject *native_depth_after(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *mask;
+    Py_ssize_t depth = 0;
+    if (!PyArg_ParseTuple(args, "U|n:depth_after", &mask, &depth)) {
+        return NULL;
+    }
+    Py_ssize_t n = PyUnicode_GetLength(mask);
+    if (n < 0) {
+        return NULL;
+    }
+    int kind = PyUnicode_KIND(mask);
+    const void *data = PyUnicode_DATA(mask);
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        Py_UCS4 c = PyUnicode_READ(kind, data, i);
+        if (is_open(c)) {
+            if (depth == PY_SSIZE_T_MAX) {
+                PyErr_SetString(PyExc_OverflowError, "nesting depth overflow");
+                return NULL;
+            }
+            ++depth;
+        } else if (is_close(c)) {
+            depth = depth > 0 ? depth - 1 : 0;
+        }
+    }
+    return PyLong_FromSsize_t(depth);
+}
+
+static PyObject *native_pipeline_positions(PyObject *self, PyObject *mask) {
+    (void)self;
+    if (!PyUnicode_Check(mask)) {
+        PyErr_SetString(PyExc_TypeError, "mask must be a string");
+        return NULL;
+    }
+    Py_ssize_t n = PyUnicode_GetLength(mask);
+    if (n < 0) {
+        return NULL;
+    }
+    int kind = PyUnicode_KIND(mask);
+    const void *data = PyUnicode_DATA(mask);
+    Py_ssize_t depth = 0;
+    Py_ssize_t assignment = -1;
+    PyObject *pipes = PyList_New(0);
+    if (pipes == NULL) {
+        return NULL;
+    }
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        Py_UCS4 c = PyUnicode_READ(kind, data, i);
+        Py_UCS4 next = i + 1 < n ? PyUnicode_READ(kind, data, i + 1) : 0;
+        if (is_open(c)) {
+            ++depth;
+        } else if (is_close(c)) {
+            --depth;
+        } else if (depth == 0 && c == '|' && next == '>') {
+            PyObject *position = PyLong_FromSsize_t(i);
+            if (position == NULL || PyList_Append(pipes, position) < 0) {
+                Py_XDECREF(position);
+                Py_DECREF(pipes);
+                return NULL;
+            }
+            Py_DECREF(position);
+        } else if (depth == 0 && c == '=' && PyList_GET_SIZE(pipes) == 0 &&
+                   i > 0 && !assignment_prefix(PyUnicode_READ(kind, data, i - 1)) &&
+                   next != '=') {
+            assignment = i;
+        }
+    }
+    PyObject *position = assignment < 0 ? Py_NewRef(Py_None) : PyLong_FromSsize_t(assignment);
+    if (position == NULL) {
+        Py_DECREF(pipes);
+        return NULL;
+    }
+    return Py_BuildValue("NN", pipes, position);
+}
+
+static PyMethodDef methods[] = {
+    {"lex_line", native_lex_line, METH_VARARGS, "Mask strings and comments with code-point offsets."},
+    {"depth_after", native_depth_after, METH_VARARGS, "Scan delimiter nesting."},
+    {"pipeline_positions", native_pipeline_positions, METH_O, "Find top-level pipeline and assignment offsets."},
+    {NULL, NULL, 0, NULL}
+};
+
+static struct PyModuleDef module = {
+    PyModuleDef_HEAD_INIT,
+    "_native",
+    "Native REPY compiler scanning primitives.",
+    -1,
+    methods,
+    NULL, NULL, NULL, NULL
+};
+
+PyMODINIT_FUNC PyInit__native(void) {
+    return PyModule_Create(&module);
+}

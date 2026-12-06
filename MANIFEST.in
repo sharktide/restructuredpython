@@ -1,3 +1,5 @@
 include README.md LICENSE
 recursive-include restructuredpython *.py
 recursive-include tests *.py *.repy *.cdata
+include restructuredpython/lib/compiler.c
+recursive-include benchmarks *.py

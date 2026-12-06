@@ -14,6 +14,7 @@
 
 """Transpile REPY syntax without changing ordinary Python literals."""
 import ast
+import os
 import re
 from .check_syntax import check_syntax
 
@@ -180,7 +181,7 @@ _COMPOUND = re.compile(
 _INCLUDE = re.compile(r"""^\s*include\s+(['"])(.*?)\1\s*$""")
 
 
-def _lex_line(line, quote=None):
+def _lex_line_python(line, quote=None):
     """Mask strings and Python comments, keeping character offsets unchanged."""
     mask = list(line)
     i = 0
@@ -215,7 +216,7 @@ def _lex_line(line, quote=None):
     return "".join(mask), quote, comment
 
 
-def _depth_after(mask, depth=0):
+def _depth_after_python(mask, depth=0):
     for char in mask:
         if char in "([{":
             depth += 1
@@ -297,8 +298,8 @@ def split_includes(code):
     return includes, "\n".join(remaining)
 
 
-def _chain_pipeline(line, mask, comment):
-    """Lower top-level pipelines, preserving indentation and inline comments."""
+def _pipeline_positions_python(mask):
+    """Return top-level pipeline and assignment character offsets."""
     depth = 0
     pipes = []
     assignment = None
@@ -314,6 +315,34 @@ def _chain_pipeline(line, mask, comment):
             after = mask[i + 1:i + 2]
             if before not in "=!<>:+-*/%@&|^" and after != "=":
                 assignment = i
+    return pipes, assignment
+
+
+# Native wheels accelerate the character-by-character compiler hot paths.
+# The reference implementation remains available for source-only installs,
+# differential testing and benchmarking.
+
+if os.environ.get("REPY_PURE_PYTHON") == "1":
+    _native = None
+else:
+    try:
+        from . import _native
+    except ImportError:
+        _native = None
+
+NATIVE_AVAILABLE = _native is not None
+_lex_line = _native.lex_line if NATIVE_AVAILABLE else _lex_line_python
+_depth_after = _native.depth_after if NATIVE_AVAILABLE else _depth_after_python
+_pipeline_positions = (
+    _native.pipeline_positions if NATIVE_AVAILABLE else _pipeline_positions_python
+)
+
+
+def _chain_pipeline(line, mask, comment):
+    """Lower top-level pipelines, preserving indentation and inline comments."""
+    if "|>" not in mask:
+        return line
+    pipes, assignment = _pipeline_positions(mask)
     if not pipes:
         return line
 
