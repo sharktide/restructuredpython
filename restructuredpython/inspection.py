@@ -88,14 +88,51 @@ def inspect_file(filename, *, optimization=0):
                           python_only=path.suffix.lower() == ".py")
 
 
+def inspect_direct_c(filename, *, optimization=0, module=None):
+    """Plan a direct C build without invoking a toolchain or importing input."""
+    from .aot import _generated_bytes, _module_parts
+    from .direct_c import MAX_SOURCE, plan_direct_c
+
+    validate_optimization(optimization)
+    path = Path(filename).resolve()
+    if path.suffix.lower() not in {".py", ".repy"} or not path.is_file():
+        raise ValueError("Expected a regular .py or .repy source")
+    if path.stat().st_size > MAX_SOURCE:
+        raise ValueError("Direct C source exceeds size limit")
+    module = path.stem if module is None else module
+    if len(_module_parts(module)) != 1:
+        raise ValueError("Direct C requires a flat module name")
+    generated = _generated_bytes(path, optimization)
+    plan = plan_direct_c(generated, module)
+    arities = Counter(str(arity) for _, arity in plan.functions)
+    return {
+        "schema_version": 1,
+        "backend": "c",
+        "optimization": optimization,
+        "eligible": True,
+        "function_count": len(plan.functions),
+        "parameter_counts": dict(sorted(arities.items())),
+        "generated_c_bytes": len(plan.c_source.encode("ascii")),
+        "generated_python_bytes": len(generated),
+        "verification": "plan_only_not_compiled",
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="repy-inspect",
                                      description="Report compile-time transformations without executing source.")
     parser.add_argument("filename")
     parser.add_argument("-O", "--optimization", type=int, choices=range(4), default=0)
+    parser.add_argument("--direct-c", action="store_true", help="Validate and report a direct C build plan")
+    parser.add_argument("--module", help="Override the direct C module name")
     args = parser.parse_args(argv)
+    if args.module is not None and not args.direct_c:
+        parser.error("--module requires --direct-c")
     try:
-        report = inspect_file(args.filename, optimization=args.optimization)
+        if args.direct_c:
+            report = inspect_direct_c(args.filename, optimization=args.optimization, module=args.module)
+        else:
+            report = inspect_file(args.filename, optimization=args.optimization)
     except (OSError, SyntaxError, ValueError, RuntimeError) as error:
         print(f"repy-inspect: {error}", file=sys.stderr)
         return 1

@@ -58,3 +58,37 @@ answer = 2 + 3
             path.write_text("if True {\n    pass\n}\n")
             with self.assertRaises(SyntaxError):
                 inspect_file(path)
+
+
+    def test_direct_c_plan_without_building(self):
+        from restructuredpython.inspection import inspect_direct_c
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "kernel.py"
+            path.write_bytes(b"# coding: latin-1\n# caf\xe9\ndef private_name(x,y): return x*y+1\n")
+            with patch("restructuredpython.aot._build_direct_extension", side_effect=AssertionError("unexpected build")):
+                report = inspect_direct_c(path)
+            self.assertEqual(report["backend"], "c")
+            self.assertEqual(report["function_count"], 1)
+            self.assertEqual(report["parameter_counts"], {"2": 1})
+            self.assertGreater(report["generated_c_bytes"], 0)
+            self.assertNotIn("private_name", json.dumps(report))
+            self.assertEqual(list(root.iterdir()), [path])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(main([str(path), "--direct-c"]), 0)
+            self.assertEqual(json.loads(out.getvalue()), report)
+
+    def test_direct_c_reports_invalid_grammar(self):
+        from restructuredpython.inspection import inspect_direct_c
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "kernel.py"
+            path.write_text("def f(x): return external(x)\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                inspect_direct_c(path)
+            path.write_text("def f(x): return x+1\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                inspect_direct_c(path, module="pkg.kernel")
+            with self.assertRaises(ValueError):
+                inspect_direct_c(path, optimization=True)
