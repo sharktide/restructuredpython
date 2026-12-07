@@ -509,10 +509,27 @@ def _apply_pipeline(value, callable_expr):
     return prefix + value + suffix
 
 
-def _render_pipeline(parts):
+def _new_pipeline_cache(code):
+    # Build-local only. No source, AST or generated text survives the call.
+    return {} if "|>" in code and any(ch in code for ch in ("?", "'", '"')) else None
+
+
+def _cached_pipeline_parts(stage, cache):
+    if cache is None or len(stage) > 1024 or not any(ch in stage for ch in ("?", "'", '"')):
+        return _pipeline_parts(stage)
+    result = cache.get(stage)
+    if result is None:
+        result = _pipeline_parts(stage)
+        if len(cache) < 256:
+            cache[stage] = result
+    return result
+
+
+def _render_pipeline(parts, *, pipeline_cache=None):
     prefixes, suffixes = [], []
     for stage in parts[1:]:
-        prefix, suffix = _pipeline_parts(stage)
+        prefix, suffix = (_pipeline_parts(stage) if pipeline_cache is None
+                          else _cached_pipeline_parts(stage, pipeline_cache))
         prefixes.append(prefix)
         suffixes.append(suffix)
     # Every stage wraps the preceding value exactly once. Assemble once,
@@ -540,7 +557,7 @@ def _coalesce_segment(text, mask):
     return f"{lead}({left} if {left} is not None else ({right})){tail}"
 
 
-def _lower_segment(text, mask, *, statement=False):
+def _lower_segment(text, mask, *, statement=False, pipeline_cache=None):
     """Lower a pipeline in one expression or statement segment."""
     if "|>" not in mask:
         return text
@@ -571,7 +588,7 @@ def _lower_segment(text, mask, *, statement=False):
     parts = [text[a:b].strip() for a, b in zip(positions, ends)]
     if any(not part for part in parts):
         raise SyntaxError("A pipeline requires a value and a callable on each side of |>.")
-    value = _render_pipeline(parts)
+    value = _render_pipeline(parts, pipeline_cache=pipeline_cache)
     prefix = text[:start]
     if assignment is not None:
         prefix = prefix.rstrip() + " "
@@ -588,7 +605,8 @@ def _filter_for_separators(mask, separators):
     return [index for index in separators if mask[index] != "," or index >= end]
 
 
-def _lower_group(text, mask, *, statement=False, nesting=0, coalesce=False):
+def _lower_group(text, mask, *, statement=False, nesting=0, coalesce=False,
+                 pipeline_cache=None):
     """Lower pipelines inside balanced bracket groups before their parent.
 
     Separators outside bracket groups delimit independent expressions:
@@ -609,7 +627,7 @@ def _lower_group(text, mask, *, statement=False, nesting=0, coalesce=False):
         if "|>" not in inner_mask and "??" not in inner_mask:
             continue
         inner = _lower_group(text[opening + 1:closing], inner_mask, nesting=nesting + 1,
-                             coalesce=mask[opening] == "(")
+                             coalesce=mask[opening] == "(", pipeline_cache=pipeline_cache)
         edits.append((opening + 1, closing, inner))
     if edits:
         # Preserve the previous right-to-left validation order, but assemble
@@ -640,18 +658,20 @@ def _lower_group(text, mask, *, statement=False, nesting=0, coalesce=False):
                 raise SyntaxError("?? requires a single-line parenthesized expression; parenthesize pipelines separately")
             result.append(_coalesce_segment(segment, segment_mask))
         else:
-            result.append(_lower_segment(segment, segment_mask, statement=statement))
+            result.append(_lower_segment(segment, segment_mask, statement=statement,
+                                         pipeline_cache=pipeline_cache))
         if stop < len(text):
             result.append(text[stop])
         start = stop + 1
     return "".join(result)
 
 
-def _chain_pipeline(line, mask, comment):
+def _chain_pipeline(line, mask, comment, *, pipeline_cache=None):
     """Lower pipelines in headers, expressions and nested bracket groups."""
     if "|>" not in mask and "??" not in mask:
         return line
-    result = _lower_group(line[:comment], mask[:comment], statement=True)
+    result = _lower_group(line[:comment], mask[:comment], statement=True,
+                          pipeline_cache=pipeline_cache)
     return result + line[comment:]
 
 
@@ -660,7 +680,7 @@ _UNLESS = re.compile(r"^(\s*)unless[ \t]+")
 _NULL_ASSIGN = re.compile(r"^(\s*)([^\s]+?)[ \t]*\?\?=")
 
 
-def _lower_unless(line, mask, comment):
+def _lower_unless(line, mask, comment, *, pipeline_cache=None):
     """Lower an explicit negated conditional, keeping evaluation lazy."""
     match = _UNLESS.match(line)
     if not match or not mask[match.start():match.start()+len(match.group(1))+6].strip() == 'unless':
@@ -677,7 +697,7 @@ def _lower_unless(line, mask, comment):
     raw_condition = line[match.end():stop]
     if _depth_after(condition_mask) != 0:
         return None
-    condition = _lower_group(raw_condition, condition_mask).strip()
+    condition = _lower_group(raw_condition, condition_mask, pipeline_cache=pipeline_cache).strip()
     try:
         ast.parse(condition, mode="eval")
     except SyntaxError:
@@ -686,7 +706,7 @@ def _lower_unless(line, mask, comment):
     return match.group(1) + "if not (" + condition + ")" + line[stop] + suffix
 
 
-def _lower_null_assignment(line, mask, comment):
+def _lower_null_assignment(line, mask, comment, *, pipeline_cache=None):
     """Lower a simple-name None-only assignment with a lazy RHS."""
     if "??=" not in mask:
         return None
@@ -707,7 +727,8 @@ def _lower_null_assignment(line, mask, comment):
             raise SyntaxError("??= must be the only statement on its line")
     if stack or line[:comment].rstrip().endswith("\\"):
         raise SyntaxError("??= requires a balanced single-line expression")
-    rhs = _lower_group(line[match.end():comment], mask[match.end():comment]).strip()
+    rhs = _lower_group(line[match.end():comment], mask[match.end():comment],
+                       pipeline_cache=pipeline_cache).strip()
     if not rhs:
         raise SyntaxError("??= requires a right-hand expression")
     # Parse the assignment, rather than eval mode, to allow tuple RHSs.
@@ -734,6 +755,7 @@ def _parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL,
         if _line_origins is not None:
             _line_origins.extend(range(1, (code.count("\n") + 1) + 1))
         return code
+    pipeline_cache = _new_pipeline_cache(code)
     modified = []
     blocks = []
     depth = 0
@@ -793,7 +815,8 @@ def _parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL,
                 if declaration is not None:
                     modified.append(declaration)
                     continue
-            unless = _lower_unless(line, mask, comment) if stripped.startswith("unless") else None
+            unless = (_lower_unless(line, mask, comment, pipeline_cache=pipeline_cache)
+                      if stripped.startswith("unless") else None)
             if unless is not None:
                 if mask[:comment].rstrip().endswith("{"):
                     # Only the last unmasked character is the block delimiter.
@@ -802,7 +825,8 @@ def _parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL,
                     blocks.append(number)
                 modified.append(unless)
                 continue
-            nullable = _lower_null_assignment(line, mask, comment) if "??=" in mask else None
+            nullable = (_lower_null_assignment(line, mask, comment, pipeline_cache=pipeline_cache)
+                        if "??=" in mask else None)
             if nullable is not None:
                 modified.append(nullable)
                 continue
@@ -810,7 +834,8 @@ def _parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL,
                 brace = mask.rfind("{")
                 header = line[:brace] + ":" + line[brace + 1:]
                 header_mask = mask[:brace] + ":" + mask[brace + 1:]
-                modified.append(_chain_pipeline(header, header_mask, comment).rstrip())
+                modified.append(_chain_pipeline(header, header_mask, comment,
+                                                pipeline_cache=pipeline_cache).rstrip())
                 blocks.append(number)
                 continue
             if stripped == "}":
@@ -820,7 +845,7 @@ def _parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL,
                 modified.append(line[comment:] if comment < len(line) else "")
                 continue
         if not continued and ("|>" in mask or "??" in mask):
-            line = _chain_pipeline(line, mask, comment)
+            line = _chain_pipeline(line, mask, comment, pipeline_cache=pipeline_cache)
         depth = _depth_after(mask, depth)
         modified.append(line)
     if blocks:

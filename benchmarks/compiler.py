@@ -110,6 +110,13 @@ def main():
         assert list(parser._source_lines(code)) == source_lines
         individual_lines_time = median_seconds(lambda: list(parser._source_lines(code)), args.repeat)
 
+    placeholder_source = "value = 1 |> combine(?, 2)\n" * args.blocks
+    placeholder_output = parser.parse_repython(placeholder_source)
+    cached_placeholders = median_seconds(lambda: parser.parse_repython(placeholder_source), args.repeat)
+    with patch.object(parser, "_new_pipeline_cache", return_value=None):
+        assert parser.parse_repython(placeholder_source) == placeholder_output
+        uncached_placeholders = median_seconds(lambda: parser.parse_repython(placeholder_source), args.repeat)
+
     print(f"Input: {len(lines):,} lines; {len(code.encode('utf-8')):,} UTF-8 bytes")
     print(f"{'Operation':<24} {'Python (s)':>12} {'C (s)':>12} {'Speedup':>10}")
     for label, reference_time, native_time in (
@@ -120,6 +127,7 @@ def main():
         ("Native format prefixes", old_prefix_compile, old_batch_compile),
         ("Native batch lexer", old_batch_compile, native_compile),
         ("Source line iteration", individual_lines_time, batch_lines_time),
+        ("Repeated placeholders", uncached_placeholders, cached_placeholders),
         ("For-target separators", prefix_time, filter_time),
         ("Simple formatted literals", old_literal_compile, native_compile),
     ):

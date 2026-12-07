@@ -66,6 +66,13 @@ and garbage-collection callbacks cannot invalidate borrowed input pointers.
 The compiler benchmark reports complete source-line iteration with the
 batch path enabled and disabled.
 
+Repeated pipeline call stages containing placeholders or quoted text reuse
+successful validation within one source parse. The cache is bounded to 256
+stages of at most 1,024 characters each, does not cache errors, and is never
+shared between sources, threads or builds. Plain stages bypass the cache.
+The report-only benchmark compares identical repeated-placeholder source
+with caching enabled and disabled.
+
 Optimization levels
 -------------------
 
