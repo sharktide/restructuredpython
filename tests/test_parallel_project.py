@@ -57,3 +57,27 @@ class ParallelProjectTests(unittest.TestCase):
             self.assertEqual([p.read_bytes() for p in outputs], expected)
             self.assertEqual([p.name for p in outputs],
                              [f"module_{i:03}.py" for i in range(48)])
+
+
+    def test_check_only_discards_source_without_skipping_validation(self):
+        from restructuredpython.restructuredpython import _compile_project_source
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "repyconfig.toml"
+            config.write_text('[config]\ncompile="all"\n', encoding="utf-8")
+            a = root / "a.repy"
+            b = root / "b.repy"
+            a.write_text("if True {\n    result = 1 |> str\n}\n", encoding="utf-8")
+            b.write_text("result = 2\n", encoding="utf-8")
+            self.assertIsNone(_compile_project_source((a, root, 128, 0, True)))
+            self.assertIn("str(1)", _compile_project_source((a, root, 128, 0, False)))
+            self.assertEqual(repy.compile_project(config, check=True, workers=2),
+                             [root / "a.py", root / "b.py"])
+            self.assertFalse((root / "a.py").exists())
+            self.assertFalse((root / "b.py").exists())
+            # ast.parse accepts this; complete Python compilation must reject it.
+            b.write_text("return 1\n", encoding="utf-8")
+            for workers in (1, 2):
+                with self.assertRaises(SyntaxError):
+                    repy.compile_project(config, check=True, workers=workers)
+            self.assertFalse((root / "a.py").exists())
