@@ -16,6 +16,7 @@
 import argparse
 import multiprocessing
 from concurrent.futures import ProcessPoolExecutor
+from collections import OrderedDict
 import fnmatch
 import os
 import shutil
@@ -105,7 +106,34 @@ def _resolve_header(name, directory, root):
     return candidate
 
 
-def _expand_header(path, mode, stack, seen, root, max_unroll, origins=None):
+class _HeaderCache:
+    """Bounded, build-local cache of header bodies, never flattened includes."""
+    MAX_CHARS = 1024 * 1024
+    MAX_ENTRIES = 64
+
+    def __init__(self):
+        self.entries = OrderedDict()
+        self.chars = 0
+
+    def transpile(self, body, mode, max_unroll):
+        key = (body, mode, max_unroll)
+        if key in self.entries:
+            self.entries.move_to_end(key)
+            return self.entries[key]
+        result = parse_repython(body, mode, max_unroll=max_unroll)
+        size = len(body) + len(result)
+        if size > self.MAX_CHARS:
+            return result
+        while self.entries and (len(self.entries) >= self.MAX_ENTRIES
+                                or self.chars + size > self.MAX_CHARS):
+            old_key, old_value = self.entries.popitem(last=False)
+            self.chars -= len(old_key[0]) + len(old_value)
+        self.entries[key] = result
+        self.chars += size
+        return result
+
+
+def _expand_header(path, mode, stack, seen, root, max_unroll, origins=None, cache=None):
     if path in stack:
         cycle = " -> ".join(str(item) for item in (*stack, path))
         raise SyntaxError(f"Circular include: {cycle}")
@@ -114,17 +142,21 @@ def _expand_header(path, mode, stack, seen, root, max_unroll, origins=None):
     if len(stack) >= _MAX_INCLUDE_DEPTH:
         raise SyntaxError(f"Maximum include depth ({_MAX_INCLUDE_DEPTH}) exceeded")
     headers, body = _process_includes(_read_source(path), path.parent, mode,
-                                      (*stack, path), seen, root, max_unroll, origins)
+                                      (*stack, path), seen, root, max_unroll, origins, cache)
     seen.add(path)
-    return headers + _mapped_body(body, mode, max_unroll, path, root, origins) + "\n"
+    if cache is not None and origins is None:
+        generated = cache.transpile(body, mode, max_unroll)
+    else:
+        generated = _mapped_body(body, mode, max_unroll, path, root, origins)
+    return headers + generated + "\n"
 
 
-def _process_includes(code, directory, mode, stack, seen, root, max_unroll, origins=None):
+def _process_includes(code, directory, mode, stack, seen, root, max_unroll, origins=None, cache=None):
     includes, body = split_includes(code)
     headers = []
     for name in includes:
         path = _resolve_header(name, directory, root)
-        headers.append(_expand_header(path, mode, stack, seen, root, max_unroll, origins))
+        headers.append(_expand_header(path, mode, stack, seen, root, max_unroll, origins, cache))
     return "".join(headers), body
 
 
@@ -139,7 +171,7 @@ def compile_header_file(header_filename, mode="classic", *, max_unroll=None, opt
 
 
 def process_includes(code, input_file=".", mode="classic", *, include_root=None,
-                     max_unroll=None, _origins=None):
+                     max_unroll=None, _origins=None, _header_cache=None):
     """Return compiled headers and source; disallow includes outside include_root."""
     if not isinstance(code, str):
         raise TypeError("source code must be a string")
@@ -153,7 +185,7 @@ def process_includes(code, input_file=".", mode="classic", *, include_root=None,
     if not directory.is_relative_to(root):
         raise ValueError(f"Source is outside the include root: {directory}")
     return _process_includes(code, directory, mode, stack, set(), root,
-                             _configured_unroll(root, max_unroll), _origins)
+                             _configured_unroll(root, max_unroll), _origins, _header_cache)
 
 
 def _mapped_body(body, mode, max_unroll, path, root, origins):
@@ -175,13 +207,13 @@ def _mapped_body(body, mode, max_unroll, path, root, origins):
 
 
 def parse(source_code, *, filename=".", mode="classic", include_root=None,
-          max_unroll=None, optimization=None, _origins=None):
+          max_unroll=None, optimization=None, _origins=None, _header_cache=None):
     """Transpile text without executing it; includes are confined to the source root."""
     directory = Path.cwd().resolve() if str(filename) == "." else Path(filename).resolve().parent
     root = Path(include_root).resolve() if include_root is not None else _source_root(directory)
     max_unroll = _configured_unroll(root, max_unroll)
     headers, body = process_includes(source_code, filename, mode, include_root=root,
-                                    max_unroll=max_unroll, _origins=_origins)
+                                    max_unroll=max_unroll, _origins=_origins, _header_cache=_header_cache)
     path = None if str(filename) == '.' else Path(filename).resolve()
     generated = headers + _mapped_body(body, mode, max_unroll, path, root, _origins)
     # Plain Python must not be subject to compiler-internal name reservations.
@@ -217,11 +249,11 @@ def _output_path(source, output=None):
     return target
 
 
-def _generate(source, *, include_root=None, mode="classic", max_unroll=None, optimization=None):
+def _generate(source, *, include_root=None, mode="classic", max_unroll=None, optimization=None, _header_cache=None):
     if source.suffix.lower() != ".repy":
         raise ValueError(f"Expected a .repy source file: {source}")
     code = parse(_read_source(source), filename=source, mode=mode, include_root=include_root,
-                 max_unroll=max_unroll, optimization=optimization)
+                 max_unroll=max_unroll, optimization=optimization, _header_cache=_header_cache)
     compiled = compile(code, str(source), "exec")
     return code, compiled
 
@@ -326,14 +358,26 @@ def _validate_workers(workers):
     return workers
 
 
-def _compile_project_source(task):
+def _compile_project_source(task, cache=None):
     source, root, max_unroll, optimization = task
     return _generate(source, include_root=root, max_unroll=max_unroll,
-                     optimization=optimization)[0]
+                     optimization=optimization, _header_cache=cache)[0]
+
+
+_worker_cache = None
+
+
+def _init_worker_cache(enabled):
+    global _worker_cache
+    _worker_cache = _HeaderCache() if enabled else None
+
+
+def _compile_worker_source(task):
+    return _compile_project_source(task, _worker_cache)
 
 
 def compile_project(filename, *, mode=None, check=False, max_unroll=None,
-                    optimization=None, incremental=None, workers=None):
+                    optimization=None, incremental=None, workers=None, cache_headers=None):
     """Compile sources relative to the directory containing the config."""
     config_path = Path(filename).resolve()
     with config_path.open("rb") as file:
@@ -353,6 +397,9 @@ def compile_project(filename, *, mode=None, check=False, max_unroll=None,
     optimization = validate_optimization(config.get("optimization", 0) if optimization is None else optimization)
     incremental = _validate_incremental(config.get("incremental", False) if incremental is None else incremental)
     workers = _validate_workers(config.get("workers", 1) if workers is None else workers)
+    cache_headers = config.get("cache_headers", False) if cache_headers is None else cache_headers
+    if type(cache_headers) is not bool:
+        raise ValueError("cache_headers must be a boolean")
     root = config_path.parent
     patterns = config.get("exclude", [])
     if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
@@ -386,10 +433,12 @@ def compile_project(filename, *, mode=None, check=False, max_unroll=None,
         # Spawn avoids inheriting arbitrary parent process state through fork.
         # Workers only transpile/validate, and never publish generated files.
         with ProcessPoolExecutor(max_workers=min(workers, len(tasks)),
-                                 mp_context=multiprocessing.get_context("spawn")) as pool:
-            generated = list(pool.map(_compile_project_source, tasks))
+                                 mp_context=multiprocessing.get_context("spawn"),
+                                 initializer=_init_worker_cache, initargs=(cache_headers,)) as pool:
+            generated = list(pool.map(_compile_worker_source, tasks))
     else:
-        generated = [_compile_project_source(task) for task in tasks]
+        cache = _HeaderCache() if cache_headers else None
+        generated = [_compile_project_source(task, cache) for task in tasks]
     outputs = [(target, code) for (_, target), code in zip(pairs, generated)]
     if not check:
         _write_outputs(outputs, incremental=incremental)
@@ -452,22 +501,24 @@ def main(argv=None):
     parser.add_argument("--check", action="store_true", help="Validate without writing")
     parser.add_argument("--incremental", action=argparse.BooleanOptionalAction, default=None,
                         help="Avoid rewriting byte-identical generated outputs")
+    parser.add_argument("--cache-headers", action=argparse.BooleanOptionalAction, default=None,
+                        help="Reuse identical header transpilation within a project build")
     parser.add_argument("-q", "--quiet", action="store_true", help="Suppress success output")
     parser.add_argument("-m", "--mode", help="Named project compile configuration")
     parser.add_argument("-l", "--launch", action="store_true", help="Run instead of compiling")
     args = parser.parse_args(argv)
     if args.launch:
-        if args.output or args.check or args.mode or args.incremental is not None or args.workers is not None:
-            parser.error("--launch cannot be combined with --output, --check, --mode, --incremental or --workers")
+        if args.output or args.check or args.mode or args.incremental is not None or args.workers is not None or args.cache_headers is not None:
+            parser.error("--launch cannot be combined with --output, --check, --mode, --incremental, --workers or --cache-headers")
         return _launch_cli(args.filename, max_unroll=args.max_unroll, optimization=args.optimization)
     try:
         if Path(args.filename).name == "repyconfig.toml":
             if args.output:
                 parser.error("--output is only supported for single-file compilation")
-            outputs = compile_project(args.filename, mode=args.mode, check=args.check, max_unroll=args.max_unroll, optimization=args.optimization, incremental=args.incremental, workers=args.workers)
+            outputs = compile_project(args.filename, mode=args.mode, check=args.check, max_unroll=args.max_unroll, optimization=args.optimization, incremental=args.incremental, workers=args.workers, cache_headers=args.cache_headers)
         else:
-            if args.mode or args.workers is not None:
-                parser.error("--mode and --workers require repyconfig.toml")
+            if args.mode or args.workers is not None or args.cache_headers is not None:
+                parser.error("--mode, --workers and --cache-headers require repyconfig.toml")
             outputs = [compile_file(args.filename, args.output, check=args.check,
                                     max_unroll=args.max_unroll, optimization=args.optimization, incremental=args.incremental)]
         if not args.quiet:
