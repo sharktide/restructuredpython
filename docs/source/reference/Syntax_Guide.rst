@@ -48,10 +48,13 @@ Conditional conveniences
    unless ready {
        wait()
    }
+   until ready {
+       wait()
+   }
    timeout = None
    timeout ??= 30
 
-None-only assignment preserves falsey values and evaluates the right side
+An until loop lowers to ``while not (condition)``. None-only assignment preserves falsey values and evaluates the right side
 lazily. Its left side must be an existing simple name.
 
 See the language feature reference and performance guide for details.

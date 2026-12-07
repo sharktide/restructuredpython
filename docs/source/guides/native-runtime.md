@@ -36,6 +36,14 @@ missing extension uses the original function. Opt-in wrappers change function
 introspection and do not promise identical tracing/timing. Do not use this
 as a substitute for authorization or billing correctness tests.
 
+On Python 3.12+, dispatch checks all six monitoring tool slots directly on
+unmonitored calls, without building a generator or repeatedly resolving the
+method. A registered tool in any slot still forces Python fallback even if it
+has no active events; registration is never cached, and trace/profile guards
+are unchanged. The runtime benchmark includes a small integer reduction to
+make dispatch overhead visible. Older Python versions do not have monitoring
+and retain the original trace/profile guard.
+
 Do not combine native=True with other OPTIMIZE options or decorators.
 
 The GIL stays held for short, bounded kernels over borrowed references from mutable Python lists. Releasing it mid-scan would permit concurrent list mutation and unsafe borrowed-pointer access. Pending signals are checked before and after bounded fast paths, not while borrowing objects; larger workloads use the original Python implementation.
@@ -87,6 +95,40 @@ The existing explicit integer `zip` dot product also accepts two one-dimensional
 The compiler validates generated native import bindings across combined headers with two linear AST walks, including repeated identical absolute runtime imports. Other imports, including relative imports that would rebind a generated name, remain invalid collisions. Native directive discovery uses constant-time module-scope membership checks and normalizes source once when allocating the dispatch alias.
 
 Generated native and unroll marker names use bounded decimal-prefix collision discovery after NFKC normalization. Names remain identical to the first-free substring search, including collisions with longer identifiers and Unicode-normalized spellings. A long digit run never requires conversion to an unbounded integer. Unroll expansion also reuses its set of occupied local suffixes. The report-only marker benchmark covers 5,000 colliding names.
+
+
+## Homogeneous integer equality counts
+
+The same explicit two-argument equality-count function previously used for
+immutable bytes now accelerates exact lists and tuples of exact signed
+64-bit Python integers:
+
+```repy
+<OPTIMIZE native=True>
+def count_status(codes, target) {
+    total = 0
+    for code in codes {
+        if code == target {
+            total += 1
+        }
+    }
+    return total
+}
+```
+
+No new syntax or runtime dependencies are needed. The existing kernel ID
+`count_byte` is retained for compatibility. The list/tuple path holds the
+GIL throughout, accepts at most 32,768 items, checks signals before and after
+the bounded scan, and invokes no user equality methods. Booleans, floats,
+integer subclasses, arbitrary-precision values outside signed 64-bit range,
+custom containers, iterators and larger inputs fall back to the original
+Python function in the original comparison order. Bytes retain their
+existing SIMD and GIL-release path. Keyword arguments and tracing or
+monitoring still use Python. Ordinary functions without the explicit
+directive are unaffected.
+
+The synthetic runtime benchmark measures a homogeneous integer count
+separately from the byte kernel; small lists may not benefit.
 
 
 ## Seeded integer extrema

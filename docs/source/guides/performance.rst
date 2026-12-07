@@ -88,6 +88,15 @@ no per-element lowering call. Short expressions use a small direct scan.
 The existing delimiter rules, diagnostic order and exact output are retained.
 A report-only 20,000-element fixture measures sparse lowering.
 
+The source-only reference scanners now use precompiled structural-token
+patterns to skip ordinary characters in long masks. Bracket depth,
+matching groups, separators, overlapping question marks and Unicode
+character offsets retain the previous behavior. Formatted-prefix discovery
+streams the earliest visible match rather than collecting and sorting every
+candidate. Dense punctuation may offer less benefit; the native extension
+remains the preferred path. A report-only sparse-mask benchmark compares
+against the previous character-by-character depth algorithm.
+
 Optimization levels
 -------------------
 

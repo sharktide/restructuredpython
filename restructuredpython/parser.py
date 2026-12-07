@@ -144,7 +144,7 @@ def wrap_loops_for_optimization(code, loop_lines):
 
 # Only a terminal brace on a compound statement opens a REPY block.
 _COMPOUND = re.compile(
-    r"^\s*(?:async\s+(?:def|for|with)\b|(?:if|unless|elif|else|for|while|def|"
+    r"^\s*(?:async\s+(?:def|for|with)\b|(?:if|unless|until|elif|else|for|while|def|"
     r"class|try|except|finally|with|match|case)\b)"
 )
 _INCLUDE = re.compile(r"""^\s*include\s+(['"])(.*?)\1\s*$""")
@@ -185,8 +185,14 @@ def _lex_line_python(line, quote=None):
     return "".join(mask), quote, comment
 
 
+_BRACKET_TOKEN = re.compile(r"[()\[\]{}]")
+_SEPARATOR_TOKEN = re.compile(r"[()\[\]{},;:]")
+_COALESCE_TOKEN = re.compile(r"[()\[\]{}?]")
+
+
 def _depth_after_python(mask, depth=0):
-    for char in mask:
+    for match in _BRACKET_TOKEN.finditer(mask):
+        char = match.group()
         if char in "([{":
             depth += 1
         elif char in ")]}":
@@ -198,8 +204,8 @@ def _is_block_open(mask, line):
     text = mask.rstrip()
     if not text.endswith("{") or not _COMPOUND.match(text):
         return False
-    if re.match(r"^\s*unless\b", text):
-        return _lower_unless(line, mask, len(mask)) is not None
+    if re.match(r"^\s*(?:unless|until)\b", text):
+        return _lower_negated_header(line, mask, len(mask)) is not None
     header = text[:-1].rstrip()
     if _depth_after(header) != 0:
         return False
@@ -256,13 +262,15 @@ def _literal_end(lines, row, column):
     raise SyntaxError(f"Unterminated formatted string at line {row + 1}")
 
 
+_FORMATTED_PREFIX = re.compile(r"(?<!\w)(?:[fFtT][rR]?|[rR][fFtT])(?=['\"])")
+
+
 def _formatted_start_python(segment, mask, allow_template):
-    candidates = list(_FSTRING_PREFIX.finditer(segment))
-    if allow_template:
-        candidates.extend(_TSTRING_PREFIX.finditer(segment))
-    candidate = next((match for match in sorted(candidates, key=lambda m: m.start())
-                      if mask[match.start():match.end()] == match.group()), None)
-    return candidate.start() if candidate is not None else None
+    pattern = _FORMATTED_PREFIX if allow_template else _FSTRING_PREFIX
+    for match in pattern.finditer(segment):
+        if mask[match.start():match.end()] == match.group():
+            return match.start()
+    return None
 
 
 def _lex_source_line(lines, row, quote, literal_end):
@@ -435,7 +443,8 @@ _FOR_PREFIX = re.compile(r"\s*(?:async\s+)?for\b")
 def _group_bounds_python(mask):
     stack = []
     groups = []
-    for index, char in enumerate(mask):
+    for match in _BRACKET_TOKEN.finditer(mask):
+        index, char = match.start(), match.group()
         if char in _PAIRS:
             stack.append((index, _PAIRS[char]))
         elif stack and char == stack[-1][1]:
@@ -448,7 +457,8 @@ def _group_bounds_python(mask):
 def _expression_separators_python(mask):
     depth = 0
     separators = []
-    for index, char in enumerate(mask):
+    for match in _SEPARATOR_TOKEN.finditer(mask):
+        index, char = match.start(), match.group()
         if char in _PAIRS:
             depth += 1
         elif char in _PAIRS.values():
@@ -463,7 +473,8 @@ def _expression_separators_python(mask):
 def _coalesce_positions_python(mask):
     depth = 0
     positions = []
-    for i, char in enumerate(mask):
+    for match in _COALESCE_TOKEN.finditer(mask):
+        i, char = match.start(), match.group()
         if char in _PAIRS:
             depth += 1
         elif char in _PAIRS.values():
@@ -706,14 +717,14 @@ def _chain_pipeline(line, mask, comment, *, pipeline_cache=None):
 
 
 
-_UNLESS = re.compile(r"^(\s*)unless[ \t]+")
+_NEGATED_HEADER = re.compile(r"^(\s*)(unless|until)[ \t]+")
 _NULL_ASSIGN = re.compile(r"^(\s*)([^\s]+?)[ \t]*\?\?=")
 
 
-def _lower_unless(line, mask, comment, *, pipeline_cache=None):
-    """Lower an explicit negated conditional, keeping evaluation lazy."""
-    match = _UNLESS.match(line)
-    if not match or not mask[match.start():match.start()+len(match.group(1))+6].strip() == 'unless':
+def _lower_negated_header(line, mask, comment, *, pipeline_cache=None):
+    """Lower explicit negated if/while headers without introducing bindings."""
+    match = _NEGATED_HEADER.match(line)
+    if not match or mask[match.start(2):match.end(2)] != match.group(2):
         return None
     header = mask[:comment].rstrip()
     if not header.endswith(("{", ":")) or not header[match.end():-1].strip():
@@ -733,7 +744,8 @@ def _lower_unless(line, mask, comment, *, pipeline_cache=None):
     except SyntaxError:
         return None
     suffix = line[stop + 1:]
-    return match.group(1) + "if not (" + condition + ")" + line[stop] + suffix
+    keyword_text = "if" if match.group(2) == "unless" else "while"
+    return match.group(1) + keyword_text + " not (" + condition + ")" + line[stop] + suffix
 
 
 def _lower_null_assignment(line, mask, comment, *, pipeline_cache=None):
@@ -845,15 +857,15 @@ def _parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL,
                 if declaration is not None:
                     modified.append(declaration)
                     continue
-            unless = (_lower_unless(line, mask, comment, pipeline_cache=pipeline_cache)
-                      if stripped.startswith("unless") else None)
-            if unless is not None:
+            negated = (_lower_negated_header(line, mask, comment, pipeline_cache=pipeline_cache)
+                       if stripped.startswith(("unless", "until")) else None)
+            if negated is not None:
                 if mask[:comment].rstrip().endswith("{"):
                     # Only the last unmasked character is the block delimiter.
-                    delimiter = len(unless) - len(line[len(mask[:comment].rstrip()):]) - 1
-                    unless = unless[:delimiter] + ":" + unless[delimiter + 1:]
+                    delimiter = len(negated) - len(line[len(mask[:comment].rstrip()):]) - 1
+                    negated = negated[:delimiter] + ":" + negated[delimiter + 1:]
                     blocks.append(number)
-                modified.append(unless)
+                modified.append(negated)
                 continue
             nullable = (_lower_null_assignment(line, mask, comment, pipeline_cache=pipeline_cache)
                         if "??=" in mask else None)

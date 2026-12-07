@@ -18,6 +18,7 @@ def highest(values, initial):
             best = value
     return best
 
+
 <OPTIMIZE native=True>
 def integer_dot(left, right):
     total = 0
@@ -241,6 +242,7 @@ def workloads():
         ("integer_list_mapping", baseline_mapped, "mapped", (tokens,)),
         ("integer_list_filtering", baseline_filtered_list, "filtered_list", (tokens,)),
         ("immutable_byte_count", baseline_byte_count, "count_byte", (data, 7)),
+        ("integer_list_count", baseline_byte_count, "count_byte", (tokens, tokens[0])),
         ("immutable_byte_sum", baseline_usage, "total_usage", (data,)),
         ("conditional_integer_reduction", baseline_filtered, "filtered", (tokens,)),
         ("integer_expression_reduction", baseline_weighted, "weighted", (tokens,)),
@@ -249,6 +251,7 @@ def workloads():
         ("message_character_reduction", baseline_chars, "count_chars", (messages,)),
         ("routing_keyword_scan", baseline_keywords, "contains_keyword", (prompt, keywords)),
         ("integer_usage_aggregation", baseline_usage, "total_usage", (tokens,)),
+        ("small_integer_dispatch", baseline_usage, "total_usage", (tokens[:8],)),
     ]
 
 

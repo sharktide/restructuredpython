@@ -14,7 +14,8 @@ _MAX_DECLARATIONS = 256
 
 _BIN = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
         ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod,
-        ast.BitAnd: operator.and_, ast.BitOr: operator.or_, ast.BitXor: operator.xor}
+        ast.BitAnd: operator.and_, ast.BitOr: operator.or_, ast.BitXor: operator.xor,
+        ast.LShift: operator.lshift, ast.RShift: operator.rshift, ast.Pow: operator.pow}
 _UNARY = {ast.UAdd: operator.pos, ast.USub: operator.neg, ast.Invert: operator.invert}
 _COMPARE = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
             ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge}
@@ -102,9 +103,16 @@ class CompileTimeContext:
             self._validate_function(node.right, names, budget, depth + 1)
         elif isinstance(node, ast.UnaryOp) and (type(node.op) in _UNARY or isinstance(node.op, ast.Not)):
             self._validate_function(node.operand, names, budget, depth + 1)
-        elif isinstance(node, ast.Compare) and len(node.ops) == 1 and type(node.ops[0]) in _COMPARE:
+        elif isinstance(node, ast.BoolOp) and isinstance(node.op, (ast.And, ast.Or)):
+            for value in node.values:
+                self._validate_function(value, names, budget, depth + 1)
+        elif isinstance(node, ast.Subscript) and not isinstance(node.slice, ast.Slice):
+            self._validate_function(node.value, names, budget, depth + 1)
+            self._validate_function(node.slice, names, budget, depth + 1)
+        elif isinstance(node, ast.Compare) and all(type(op) in _COMPARE for op in node.ops):
             self._validate_function(node.left, names, budget, depth + 1)
-            self._validate_function(node.comparators[0], names, budget, depth + 1)
+            for value in node.comparators:
+                self._validate_function(value, names, budget, depth + 1)
         elif isinstance(node, ast.IfExp):
             for child in (node.test, node.body, node.orelse):
                 self._validate_function(child, names, budget, depth + 1)
@@ -125,6 +133,9 @@ class CompileTimeContext:
             left, right = child(node.left), child(node.right)
             if type(left) is not int or type(right) is not int:
                 raise SyntaxError("Compile-time arithmetic requires exact integers")
+            # Bound work *before* performing a shift or exponentiation.
+            if isinstance(node.op, (ast.LShift, ast.RShift, ast.Pow)) and not 0 <= right <= _MAX_BITS:
+                raise SyntaxError("Compile-time shift or exponent exceeds integer budget")
             try:
                 return _checked(_BIN[type(node.op)](left, right))
             except ArithmeticError as error:
@@ -135,11 +146,30 @@ class CompileTimeContext:
                 return not value
             if type(node.op) in _UNARY and type(value) is int:
                 return _checked(_UNARY[type(node.op)](value))
-        if isinstance(node, ast.Compare) and len(node.ops) == 1 and type(node.ops[0]) in _COMPARE:
-            left, right = child(node.left), child(node.comparators[0])
-            if type(left) is int and type(right) is int:
-                return _COMPARE[type(node.ops[0])](left, right)
-            raise SyntaxError("Compile-time comparisons require exact integers")
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, (ast.And, ast.Or)):
+            for item in node.values:
+                result = child(item)
+                if (isinstance(node.op, ast.And) and not result) or (isinstance(node.op, ast.Or) and result):
+                    return result
+            return result
+        if isinstance(node, ast.Subscript) and not isinstance(node.slice, ast.Slice):
+            value, index = child(node.value), child(node.slice)
+            if type(value) not in (tuple, str, bytes) or type(index) is not int:
+                raise SyntaxError("Compile-time indexing requires an immutable sequence and exact integer")
+            try:
+                return value[index]
+            except IndexError as error:
+                raise SyntaxError("Compile-time index out of range") from error
+        if isinstance(node, ast.Compare) and all(type(op) in _COMPARE for op in node.ops):
+            left = child(node.left)
+            for op, operand in zip(node.ops, node.comparators):
+                right = child(operand)
+                if type(left) is not int or type(right) is not int:
+                    raise SyntaxError("Compile-time comparisons require exact integers")
+                if not _COMPARE[type(op)](left, right):
+                    return False
+                left = right
+            return True
         if isinstance(node, ast.IfExp):
             return child(node.body if child(node.test) else node.orelse)
         if (allow_calls and isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
