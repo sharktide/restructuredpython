@@ -196,7 +196,9 @@ def workloads():
     data = bytes(range(256)) * 256
     floats = [value / 7.0 for value in tokens]
     buffer = memoryview(struct.pack("d" * len(floats), *floats)).cast("d")
+    integers = memoryview(struct.pack("i" * len(tokens), *tokens)).cast("i")
     return [
+        ("immutable_int32_buffer_sum", baseline_usage, "total_usage", (integers,)),
         ("float_list_sum", baseline_floats, "sum_float_values", (floats,)),
         ("immutable_float_buffer_sum", baseline_floats, "sum_float_values", (buffer,)),
         ("integer_list_mapping", baseline_mapped, "mapped", (tokens,)),
