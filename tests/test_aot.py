@@ -256,3 +256,48 @@ assert demo.reduce([2**90],3) == 3*2**90
                                 capture_output=True, text=True,
                                 env={**os.environ, "REPY_PURE_PYTHON": "0"})
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+    def test_direct_c_common_expression_elimination(self):
+        from restructuredpython.direct_c import plan_direct_c
+        from unittest.mock import patch
+        import restructuredpython.direct_c as direct
+        source = b"def f(x,y):\n    return (x*y)+(x*y)+(x*y)\n"
+        plan = plan_direct_c(source, "demo")
+        self.assertEqual(plan.c_source.count("if (!mul_i("), 1)
+        self.assertEqual(plan.companion, plan_direct_c(source, "demo").companion)
+        with patch.object(direct, "_PREAMBLE", direct._PREAMBLE + "\n/* changed */\n"):
+            self.assertNotEqual(plan.companion, plan_direct_c(source, "demo").companion)
+        # Reassignments and separate branch scopes must not share temporaries.
+        source = b"def f(x,y):\n    v=x*y\n    x=x+1\n    return v+x*y\n"
+        self.assertEqual(plan_direct_c(source, "demo").c_source.count("if (!mul_i("), 2)
+        source = b"def f(x,y):\n    return 1+(x*y if x>0 else x*y)\n"
+        self.assertEqual(plan_direct_c(source, "demo").c_source.count("if (!mul_i("), 2)
+
+    @unittest.skipUnless(os.getenv("REPY_TEST_AOT") == "1", "AOT compiler CI only")
+    def test_direct_c_repeated_expression_parity(self):
+        self.source.write_text(
+            "def repeated(x,y):\n    return (x*y)+(x*y)+(x*y)\n"
+            "def changed(x,y):\n    v=x*y\n    x=x+1\n    return v+x*y\n"
+            "def branch(x,y):\n    return (x*y if x>0 else 10//y)+(x*y)\n",
+            encoding="utf-8")
+        dest = self.root / "direct-cse"
+        build_module(self.source, dest, backend="c")
+        program = r"""
+import demo
+for fn in (demo.repeated,demo.changed,demo.branch):
+    for x,y in ((1,2),(-3,4),(0,0),(5,0),(2**80,3),(True,4),(2.5,1)):
+        try:
+            expected=fn.__wrapped__(x,y)
+        except ZeroDivisionError:
+            try:
+                fn(x,y)
+            except ZeroDivisionError:
+                continue
+            raise AssertionError("missing division error")
+        assert fn(x,y)==expected
+"""
+        result = subprocess.run([sys.executable, "-c", program], cwd=dest,
+                                capture_output=True, text=True,
+                                env={**os.environ, "REPY_PURE_PYTHON": "0"})
+        self.assertEqual(result.returncode, 0, result.stderr)

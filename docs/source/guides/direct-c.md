@@ -39,3 +39,7 @@ def adjust(x, bias):
 ```
 
 Statements and expression nodes share bounded compilation budgets. No loops beyond the original single reduction, branch-local early returns, or arbitrary Python objects are accepted. Explicit direct C compilation can differ in immutable object identity, tracing and signal timing; unsupported inputs execute the original Python function.
+
+## Common subexpression elimination
+
+Within a single arithmetic expression, the direct C emitter reuses identical checked operations on the same generated operands. For example `(x*y)+(x*y)+(x*y)` emits one checked multiplication and two checked additions. The cache is cleared at statement boundaries and conditional scopes; assignments and lazily selected branches cannot reuse stale or out-of-scope temporaries. This applies only to the explicitly selected direct C backend, where operands are guarded exact integers. It does not introduce Python-level memoization or change ordinary evaluation of user objects. Native companion names incorporate the emitted C implementation as well as source and module name to reduce accidental stale-companion reuse after compiler changes. This is not a general artifact integrity or authentication mechanism.

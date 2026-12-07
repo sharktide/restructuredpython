@@ -81,6 +81,7 @@ class _Emitter:
         self.count = 0
         self.locals = {}
         self.statement_count = 0
+        self.expressions = {}
 
     def condition(self, node, depth=0):
         if isinstance(node, ast.Compare) and len(node.ops) == 1:
@@ -98,6 +99,7 @@ class _Emitter:
         # Only assignments and if statements. All bindings must be definite
         # at each read; branch-local C storage is declared at function scope.
         for stmt in statements:
+            self.expressions.clear()
             self.statement_count += 1
             if self.statement_count > 64 or depth > MAX_DEPTH:
                 raise ValueError("Direct C statement budget exceeded")
@@ -136,17 +138,24 @@ class _Emitter:
         if isinstance(node, ast.Constant) and type(node.value) is int and -2**31 <= node.value < 2**31:
             return f"({node.value}LL)"
         if isinstance(node, ast.IfExp):
+            # Branch-local temporaries cannot be shared across C scopes.
+            self.expressions.clear()
             test = self.condition(node.test, depth+1)
             temp = f"choice{self.count}_{len(self.lines)}"
             self.lines.append(f"long long {temp};")
             self.lines.append(f"if ({test}) {{")
+            self.expressions.clear()
             yes = self.expression(node.body, depth+1)
             self.lines.append(f"{temp} = {yes};")
             self.lines.append("} else {")
+            self.expressions.clear()
             no = self.expression(node.orelse, depth+1)
             self.lines.append(f"{temp} = {no};")
             self.lines.append("}")
+            self.expressions.clear()
             return temp
+        # Cache only checked arithmetic over immutable integer values within
+        # this expression. The key uses generated operand names, not source.
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
             value = self.expression(node.operand, depth+1)
             a, b, helper = "0LL", value, "sub_i"
@@ -157,11 +166,15 @@ class _Emitter:
                       ast.FloorDiv: "divmod_i", ast.Mod: "divmod_i"}[type(node.op)]
         else:
             raise ValueError("Direct C supports only parameter names and bounded integer arithmetic")
-        temp = f"v{self.count}_{len(self.lines)}"
-        self.lines.append(f"long long {temp};")
         flag = ", 1" if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod) else ", 0"
         extra = flag if helper == "divmod_i" else ""
+        key = (helper, a, b, extra)
+        if key in self.expressions:
+            return self.expressions[key]
+        temp = f"v{self.count}_{len(self.lines)}"
+        self.lines.append(f"long long {temp};")
         self.lines.append(f"if (!{helper}({a}, {b}, &{temp}{extra})) Py_RETURN_NOTIMPLEMENTED;")
+        self.expressions[key] = temp
         return temp
 
 
@@ -204,6 +217,7 @@ def _function(fn, index):
     emitter = _Emitter(bindings)
     if not reduction:
         emitter.statements(body[:-1])
+    emitter.expressions.clear()
     result = emitter.expression(expression)
     lines = [f"static PyObject *fn{index}(PyObject *self, PyObject *args) {{",
              "(void)self;", f"if (PyTuple_GET_SIZE(args) != {len(names)}) Py_RETURN_NOTIMPLEMENTED;",
@@ -247,7 +261,6 @@ def plan_direct_c(source: bytes, module: str) -> DirectPlan:
         body = body[1:]
     if not 1 <= len(body) <= MAX_FUNCTIONS:
         raise ValueError("Direct C requires 1–64 functions in a dedicated module")
-    companion = "_repy_c_" + hashlib.sha256(module.encode("ascii") + b"\0" + source).hexdigest()[:32]
     functions, code, methods = [], [_PREAMBLE], []
     seen = set()
     for index, fn in enumerate(body):
@@ -259,6 +272,10 @@ def plan_direct_c(source: bytes, module: str) -> DirectPlan:
         functions.append((fn.name, arity))
         code.append(compiled)
         methods.append(f'    {{"{fn.name}", fn{index}, METH_VARARGS, NULL}},')
+    # Include the emitted implementation in the name so a changed compiler
+    # does not accidentally reuse an older companion for identical source.
+    digest = hashlib.sha256(module.encode("ascii") + b"\0" + source + b"\0" + "\n".join(code).encode("ascii"))
+    companion = "_repy_c_" + digest.hexdigest()[:32]
     code += ["static PyMethodDef methods[] = {", *methods, "    {NULL, NULL, 0, NULL}", "};",
              f'static struct PyModuleDef module = {{PyModuleDef_HEAD_INIT, "{companion}", NULL, -1, methods}};',
              f"PyMODINIT_FUNC PyInit_{companion}(void) {{ return PyModule_Create(&module); }}"]
