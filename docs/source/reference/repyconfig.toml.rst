@@ -14,6 +14,7 @@ the current working directory. Exclusions are relative to that directory.
     optimization = 0
     incremental = false
     workers = 1
+    cache_headers = false
 
     [modes.full]
     exclude = []

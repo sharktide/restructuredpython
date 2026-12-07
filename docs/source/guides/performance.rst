@@ -89,3 +89,4 @@ Reports contain relative filenames, function names and timings, not arguments.
    loop-fusion
    typed-aot
    parallel-builds
+   header-cache

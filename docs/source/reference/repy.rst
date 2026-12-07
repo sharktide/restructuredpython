@@ -19,6 +19,7 @@ Options:
 * ``-O / --optimization``: select optimization level 0–3 (default 0).
 * ``--incremental / --no-incremental``: skip writes to byte-identical generated files (opt-in).
 * ``-j / --workers``: opt-in project compilation process count (1–16).
+* ``--cache-headers / --no-cache-headers``: reuse identical header bodies during a project build.
 * ``--check``: validate generated Python without writing files.
 * ``-q / --quiet``: suppress success output.
 * ``-m / --mode``: select a named project configuration.
