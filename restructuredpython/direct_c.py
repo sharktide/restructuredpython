@@ -59,14 +59,16 @@ class DirectPlan:
     companion: str
     c_source: str
     functions: tuple[tuple[str, int], ...]
+    range_functions: tuple[str, ...] = ()
 
     def wrapper(self, original: bytes) -> bytes:
         # The input was validated as Python; this suffix contains ASCII only.
         alias = self.companion + "_bind"
         names = repr(self.functions)
+        extra = ", " + repr(self.range_functions) if self.range_functions else ""
         suffix = (
             "\nfrom restructuredpython.direct_c import bind_module as " + alias + "\n"
-            + alias + "(globals(), " + repr(self.companion) + ", " + names + ")\n"
+            + alias + "(globals(), " + repr(self.companion) + ", " + names + extra + ")\n"
             + "del " + alias + "\n"
         )
         return original + suffix.encode("ascii")
@@ -92,6 +94,7 @@ class _Emitter:
         self.statement_count = 0
         self.expressions = {}
         self.has_loops = False
+        self.has_range = False
 
     def condition(self, node, depth=0):
         self.count += 1
@@ -161,6 +164,8 @@ class _Emitter:
                 if any(yes[name] != no[name] for name in yes.keys() & no.keys()):
                     raise ValueError("Direct C branch rebinds a parameter on only one path")
                 self.names = {name: yes[name] for name in yes.keys() & no.keys()}
+            elif isinstance(stmt, ast.For) and not stmt.orelse:
+                self.range_loop(stmt, depth)
             elif isinstance(stmt, ast.While) and not stmt.orelse:
                 self.has_loops = True
                 previous = self.names.copy()
@@ -180,6 +185,44 @@ class _Emitter:
                 self.lines.append("}")
             else:
                 raise ValueError("Direct C supports only simple assignments, if statements and bounded while statements before return")
+
+    def range_loop(self, stmt, depth):
+        iterator = stmt.iter
+        if not (isinstance(stmt.target, ast.Name) and isinstance(iterator, ast.Call)
+                and _name(iterator.func, "range") and not iterator.keywords
+                and 1 <= len(iterator.args) <= 3):
+            raise ValueError("Direct C supports only positional builtin range loops")
+        target = stmt.target.id
+        if target in self.names or target == "range":
+            raise ValueError("Direct C range loop requires a fresh target")
+        self.has_range = self.has_loops = True
+        previous = self.names.copy()
+        # Evaluate each argument exactly once, before loop initialization.
+        # Snapshot values: loop body assignments cannot change range bounds.
+        tag = f"range{self.statement_count}_{len(self.lines)}"
+        args = [self.expression(arg) for arg in iterator.args]
+        start, stop, step = ("0LL", args[0], "1LL") if len(args) == 1 else (
+            args[0], args[1], args[2] if len(args) == 3 else "1LL")
+        cur, limit, stride = tag+"_cur", tag+"_stop", tag+"_step"
+        self.lines.extend([f"long long {cur} = {start};",
+                           f"long long {limit} = {stop};",
+                           f"long long {stride} = {step};",
+                           f"if ({stride} == 0) Py_RETURN_NOTIMPLEMENTED;",
+                           "for (;;) {",
+                           f"if ({stride} > 0 ? {cur} >= {limit} : {cur} <= {limit}) break;",
+                           "if (loop_budget == 0) Py_RETURN_NOTIMPLEMENTED;",
+                           "--loop_budget;"])
+        if target not in self.locals:
+            self.locals[target] = f"local{len(self.locals)}"
+        storage = self.locals[target]
+        self.names[target] = storage
+        self.lines.append(f"{storage} = {cur};")
+        self.statements(stmt.body, depth+1)
+        if any(self.names.get(name) != storage for name, storage in previous.items()):
+            raise ValueError("Direct C range loop changes pre-existing binding storage")
+        self.names = previous
+        self.lines.extend([f"if (!add_i({cur}, {stride}, &{cur})) Py_RETURN_NOTIMPLEMENTED;", "}"])
+        self.expressions.clear()
 
     def expression(self, node, depth=0):
         self.count += 1
@@ -236,7 +279,7 @@ def _function(fn, index):
         raise ValueError("Direct C functions require 1–8 simple unannotated parameters and no decorators")
     names = [arg.arg for arg in args.args]
     body = _body(fn)
-    reduction = len(body) == 3 and isinstance(body[1], ast.For)
+    reduction = len(body) == 3 and isinstance(body[1], ast.For) and _name(body[1].iter, names[0])
     if reduction:
         init, loop, ret = body
         if not (isinstance(init, ast.Assign) and len(init.targets) == 1
@@ -267,6 +310,9 @@ def _function(fn, index):
     emitter = _Emitter(bindings)
     if not reduction:
         emitter.statements(body[:-1])
+    if emitter.has_range and ('range' in names or any(isinstance(node, ast.Name) and node.id == 'range'
+            and isinstance(node.ctx, ast.Store) for node in ast.walk(fn))):
+        raise ValueError('Direct C cannot compile a locally rebound range')
     emitter.expressions.clear()
     result = emitter.expression(expression)
     lines = [f"static PyObject *fn{index}(PyObject *self, PyObject *args) {{",
@@ -296,7 +342,7 @@ def _function(fn, index):
     else:
         lines += ["if (PyErr_CheckSignals() < 0) return NULL;", f"return PyLong_FromLongLong({result});"]
     lines += ["}"]
-    return "\n".join(lines), len(names)
+    return "\n".join(lines), len(names), emitter.has_range
 
 
 def plan_direct_c(source: bytes, module: str) -> DirectPlan:
@@ -313,17 +359,23 @@ def plan_direct_c(source: bytes, module: str) -> DirectPlan:
         body = body[1:]
     if not 1 <= len(body) <= MAX_FUNCTIONS:
         raise ValueError("Direct C requires 1–64 functions in a dedicated module")
-    functions, code, methods = [], [_PREAMBLE], []
+    functions, code, methods, range_functions = [], [_PREAMBLE], [], []
     seen = set()
     for index, fn in enumerate(body):
         if (not isinstance(fn, ast.FunctionDef) or not fn.name.isascii()
                 or fn.name.startswith("_") or fn.name in seen or fn.name == "globals"):
             raise ValueError("Direct C accepts only distinct public ASCII function definitions")
         seen.add(fn.name)
-        compiled, arity = _function(fn, index)
+        compiled, arity, has_range = _function(fn, index)
+        if has_range:
+            range_functions.append(fn.name)
         functions.append((fn.name, arity))
         code.append(compiled)
         methods.append(f'    {{"{fn.name}", fn{index}, METH_VARARGS, NULL}},')
+    if range_functions:
+        code.append("static PyObject *range_is_builtin(PyObject *self, PyObject *value) { "
+                    "(void)self; return PyBool_FromLong(value == (PyObject *)&PyRange_Type); }")
+        methods.append('    {"_range_is_builtin", range_is_builtin, METH_O, NULL},')
     # Include the emitted implementation in the name so compiler changes
     # do not accidentally reuse an older companion for identical source.
     digest = hashlib.sha256(module.encode("ascii") + b"\0" + source + b"\0" + "\n".join(code).encode("ascii"))
@@ -331,10 +383,10 @@ def plan_direct_c(source: bytes, module: str) -> DirectPlan:
     code += ["static PyMethodDef methods[] = {", *methods, "    {NULL, NULL, 0, NULL}", "};",
              f'static struct PyModuleDef module = {{PyModuleDef_HEAD_INIT, "{companion}", NULL, -1, methods}};',
              f"PyMODINIT_FUNC PyInit_{companion}(void) {{ return PyModule_Create(&module); }}"]
-    return DirectPlan(companion, "\n".join(code) + "\n", tuple(functions))
+    return DirectPlan(companion, "\n".join(code) + "\n", tuple(functions), tuple(range_functions))
 
 
-def bind_module(namespace, companion, functions):
+def bind_module(namespace, companion, functions, range_functions=()):
     """Bind a trusted companion to its original Python functions."""
     if os.environ.get("REPY_PURE_PYTHON") == "1":
         return
@@ -346,16 +398,22 @@ def bind_module(namespace, companion, functions):
         return
     monitoring = getattr(sys, "monitoring", None)
 
-    def bind(original, implementation, arity):
+    def bind(original, implementation, arity, uses_range):
         @functools.wraps(original)
         def call(*args, **kwargs):
             if (kwargs or len(args) != arity or sys.gettrace() is not None or sys.getprofile() is not None
                     or (monitoring is not None and any(monitoring.get_tool(i) is not None for i in range(6)))):
                 return original(*args, **kwargs)
+            if uses_range:
+                if type(original.__globals__) is not dict or type(original.__builtins__) is not dict:
+                    return original(*args)
+                resolved = original.__globals__.get('range', original.__builtins__.get('range'))
+                if not native._range_is_builtin(resolved):
+                    return original(*args)
             result = implementation(*args)
             return original(*args) if result is NotImplemented else result
         call.__repy_native_kernel__ = "direct_c"
         return call
 
     for name, arity in functions:
-        namespace[name] = bind(namespace[name], getattr(native, name), arity)
+        namespace[name] = bind(namespace[name], getattr(native, name), arity, name in range_functions)
