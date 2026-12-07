@@ -28,6 +28,12 @@ expressions. Python's tokenizer still processes the full literal, including
 nested replacement fields and template strings where supported. This
 reduces regex work without changing formatted-string syntax.
 
+The front end also avoids lexical masks on quote/comment-free lines outside
+continued literals, allocates collision-resistant marker names only when the
+corresponding directive is used, and skips unrelated diagnostic dispatch.
+Source-map line counts avoid constructing temporary lists of all lines.
+These fast paths retain the ordinary Python passthrough and existing errors.
+
 Optimization levels
 -------------------
 

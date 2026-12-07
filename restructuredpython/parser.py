@@ -195,7 +195,7 @@ def _depth_after_python(mask, depth=0):
 
 def _is_block_open(mask, line):
     text = mask.rstrip()
-    if not _COMPOUND.match(text) or not text.endswith("{"):
+    if not text.endswith("{") or not _COMPOUND.match(text):
         return False
     if re.match(r"^\s*unless\b", text):
         return _lower_unless(line, mask, len(mask)) is not None
@@ -323,8 +323,13 @@ def _source_lines(code):
             line = indent + "# " + content.strip()
             yield line, " " * len(line), len(indent), True
             continue
-        mask, quote, comment, literal_end = _lex_source_line(lines, row, quote, literal_end)
-        yield line, mask, comment, continued
+        if not continued and "'" not in line and '"' not in line and "#" not in line:
+            # No lexical state can start on this line; no mask allocation or
+            # formatted-prefix scan is necessary.
+            yield line, line, len(line), False
+        else:
+            mask, quote, comment, literal_end = _lex_source_line(lines, row, quote, literal_end)
+            yield line, mask, comment, continued
     if in_comment:
         raise SyntaxError("Unterminated multiline comment")
 
@@ -688,7 +693,7 @@ def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL, _line
     code = code.replace("\r\n", "\n").replace("\r", "\n")
     if _is_python(code):
         if _line_origins is not None:
-            _line_origins.extend(range(1, len(code.split("\n")) + 1))
+            _line_origins.extend(range(1, (code.count("\n") + 1) + 1))
         return code
     modified = []
     blocks = []
@@ -696,15 +701,17 @@ def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL, _line
     pending = None
     imports = set()
     loop_lines = set()
-    unroll_marker = marker_name(code)
+    unroll_marker = None
     has_unroll = False
-    native_tag = native_marker(code)
+    native_tag = None
     has_native = False
     compile_time = CompileTimeContext() if ('const ' in code or 'constexpr ' in code or 'const\t' in code or 'constexpr\t' in code) else None
     for number, (line, mask, comment, continued) in enumerate(_source_lines(code), 1):
         stripped = mask.strip()
         if not continued and depth == 0:
-            check_syntax([mask], mode=mode, line_offset=number - 1)
+            # The diagnostic checker only recognizes these two prefixes.
+            if stripped.startswith(("}", "<OPTIMIZE")):
+                check_syntax([mask], mode=mode, line_offset=number - 1)
             if stripped.startswith("<OPTIMIZE"):
                 directive = re.fullmatch(r"<OPTIMIZE\s+(.+)>", line[:comment].strip())
                 if not directive or pending is not None:
@@ -722,6 +729,8 @@ def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL, _line
                 if native_options(pending):
                     if decorator != "optimize_function":
                         raise SyntaxError("native=True applies only to functions")
+                    if native_tag is None:
+                        native_tag = native_marker(code)
                     modified.append(f"{indent}@{native_tag}")
                     has_native = True
                     pending = None
@@ -730,6 +739,8 @@ def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL, _line
                     if factor > 1:
                         if decorator != "optimize_loop":
                             raise SyntaxError("unroll applies only to loops")
+                        if unroll_marker is None:
+                            unroll_marker = marker_name(code)
                         modified.append(f"{indent}{unroll_marker}({factor}, {profile}, {gct})")
                         has_unroll = True
                     else:
@@ -743,7 +754,7 @@ def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL, _line
                 if declaration is not None:
                     modified.append(declaration)
                     continue
-            unless = _lower_unless(line, mask, comment)
+            unless = _lower_unless(line, mask, comment) if stripped.startswith("unless") else None
             if unless is not None:
                 if mask[:comment].rstrip().endswith("{"):
                     # Only the last unmasked character is the block delimiter.
@@ -752,11 +763,11 @@ def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL, _line
                     blocks.append(number)
                 modified.append(unless)
                 continue
-            nullable = _lower_null_assignment(line, mask, comment)
+            nullable = _lower_null_assignment(line, mask, comment) if "??=" in mask else None
             if nullable is not None:
                 modified.append(nullable)
                 continue
-            if _is_block_open(mask, line):
+            if stripped.endswith("{") and _is_block_open(mask, line):
                 brace = mask.rfind("{")
                 header = line[:brace] + ":" + line[brace + 1:]
                 header_mask = mask[:brace] + ":" + mask[brace + 1:]
@@ -769,7 +780,7 @@ def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL, _line
                 blocks.pop()
                 modified.append(line[comment:] if comment < len(line) else "")
                 continue
-        if not continued:
+        if not continued and ("|>" in mask or "??" in mask):
             line = _chain_pipeline(line, mask, comment)
         depth = _depth_after(mask, depth)
         modified.append(line)
@@ -803,11 +814,11 @@ def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL, _line
         result = expand_unroll(result, unroll_marker)
     result = lower_native(result, native_tag) if has_native else result
     if _line_origins is not None:
-        line_count = len(result.split("\n"))
+        line_count = (result.count("\n") + 1)
         # Every syntax-only emission occupies exactly one original line.
         # Runtime directives can restructure an entire module; mark such
         # positions unknown until a transformation-aware map exists.
-        if not (imports or has_unroll or has_native) and line_count == len(code.split("\n")):
+        if not (imports or has_unroll or has_native) and line_count == (code.count("\n") + 1):
             _line_origins.extend(range(1, line_count + 1))
         else:
             _line_origins.extend([None] * line_count)
