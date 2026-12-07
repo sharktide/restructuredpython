@@ -137,46 +137,103 @@ def build_module(filename, output_dir, *, module=None, typed=False, python_only=
         raise FileExistsError(f"Output directory already exists: {destination}")
     if not destination.parent.is_dir():
         raise ValueError("Output directory parent must already exist")
+    with tempfile.TemporaryDirectory(prefix=".repy-aot-", dir=destination.parent) as temp:
+        staging = Path(temp)
+        output = staging / "output"
+        paths = _stage_module(source, module, parts, staging / "build", output,
+                              typed=typed, python_only=python_only,
+                              optimization=optimization, backend=backend)
+        _publish_directory(output, destination)
+    return [destination / path for path in paths]
+
+
+def _stage_module(source, module, parts, build, output, *, typed, python_only,
+                  optimization, backend):
+    """Build a module in a private, caller-owned staging tree."""
     generated = _generated_bytes(source, optimization)
     plan = None
     if backend == "c":
         from .direct_c import plan_direct_c
         plan = plan_direct_c(generated, module)
     relative = Path(*parts).with_suffix(".py")
+    fallback = output / relative
+    fallback.parent.mkdir(parents=True, exist_ok=True)
+    published = plan.wrapper(generated) if plan is not None and not python_only else generated
+    compile(published, str(source), "exec")
+    if fallback.exists():
+        raise ValueError("AOT artifact name collision")
+    fallback.write_bytes(published)
+    artifacts = [relative]
+    if not python_only:
+        build.mkdir()
+        build_source = build / relative
+        build_source.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(fallback, build_source)
+        binary = (_build_direct_extension(plan, build, output) if plan is not None
+                  else _build_extension(module, build_source, build, output, typed))
+        artifacts.append(binary.relative_to(output))
+    return artifacts
+
+
+def _publish_directory(output, destination):
+    # Reserve without overwriting an existing directory. Copying is not atomic.
+    destination.mkdir()
+    try:
+        shutil.copytree(output, destination, dirs_exist_ok=True)
+    except BaseException:
+        shutil.rmtree(destination)
+        raise
+
+
+def build_modules(filenames, output_dir, *, typed=False, python_only=False,
+                  optimization=None, backend="cython"):
+    """Build independent flat modules before publishing any output."""
+    if type(filenames) not in (list, tuple) or not 1 <= len(filenames) <= 64:
+        raise ValueError("Batch AOT accepts a list or tuple of 1–64 source paths")
+    if backend not in {"cython", "c"}:
+        raise ValueError("Unknown AOT backend")
+    if backend == "c" and typed:
+        raise ValueError("Direct C backend does not support --typed")
+    sources = [Path(filename).resolve() for filename in filenames]
+    names = set()
+    for source in sources:
+        if source.suffix.lower() not in {".py", ".repy"} or not source.is_file():
+            raise ValueError("Expected regular .py or .repy sources")
+        if len(_module_parts(source.stem)) != 1 or source.stem.startswith("_repy_c_"):
+            raise ValueError("Batch AOT requires flat module names outside the companion namespace")
+        name = source.stem.casefold()
+        if name in names:
+            raise ValueError("Batch AOT module names must be unique (case-insensitive)")
+        names.add(name)
+    destination = Path(output_dir).absolute()
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(f"Output directory already exists: {destination}")
+    if not destination.parent.is_dir():
+        raise ValueError("Output directory parent must already exist")
+
+    artifacts = []
     with tempfile.TemporaryDirectory(prefix=".repy-aot-", dir=destination.parent) as temp:
         staging = Path(temp)
         output = staging / "output"
-        fallback = output / relative
-        fallback.parent.mkdir(parents=True)
-        published = plan.wrapper(generated) if plan is not None and not python_only else generated
-        compile(published, str(source), "exec")
-        fallback.write_bytes(published)
-        artifacts = [relative]
-        if not python_only:
-            build = staging / "build"
-            build.mkdir()
-            # Cython generates files from a separate source copy; do not
-            # publish generated C, object files or build metadata.
-            build_source = build / relative
-            build_source.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(fallback, build_source)
-            binary = (_build_direct_extension(plan, build, output) if plan is not None
-                      else _build_extension(module, build_source, build, output, typed))
-            artifacts.append(binary.relative_to(output))
-        # mkdir reserves the destination without replacing an existing directory.
-        # The build is complete before publication; directory copying is not atomic.
-        destination.mkdir()
-        try:
-            shutil.copytree(output, destination, dirs_exist_ok=True)
-        except BaseException:
-            shutil.rmtree(destination)
-            raise
-    return [destination / path for path in artifacts]
+        output.mkdir()
+        occupied = set()
+        for index, source in enumerate(sources):
+            paths = _stage_module(source, source.stem, [source.stem], staging / f"b{index}", output,
+                                  typed=typed, python_only=python_only,
+                                  optimization=optimization, backend=backend)
+            for path in paths:
+                if path.name.casefold() in occupied or path.parent != Path("."):
+                    raise ValueError("Batch AOT artifact name collision or unexpected path")
+                occupied.add(path.name.casefold())
+                artifacts.append(path.name)
+        _publish_directory(output, destination)
+    return [destination / name for name in artifacts]
 
 
 def main(argv=None):
     cli = argparse.ArgumentParser(prog="repy-aot", description="Build trusted REPY or Python modules ahead of time.")
-    cli.add_argument("filename")
+    cli.add_argument("filename", nargs="+")
+    cli.add_argument("--batch", action="store_true", help="Build up to 64 independent flat modules together")
     cli.add_argument("--output-dir", required=True, help="A new output directory")
     cli.add_argument("--module", help="Dotted Python import name (default: source stem)")
     cli.add_argument("--overlay", action="store_true", help="Emit a dotted module for overlay into an existing package tree")
@@ -187,10 +244,18 @@ def main(argv=None):
     cli.add_argument("--typed", action="store_true", help="Opt into Cython annotation typing (may change semantics)")
     cli.add_argument("--python-only", action="store_true", help="Emit just the generated Python fallback")
     args = cli.parse_args(argv)
+    if args.batch and (args.module is not None or args.overlay):
+        cli.error("--batch does not support --module or --overlay")
+    if not args.batch and len(args.filename) != 1:
+        cli.error("Multiple sources require --batch")
     try:
-        files = build_module(args.filename, args.output_dir, module=args.module,
-                             typed=args.typed, python_only=args.python_only, overlay=args.overlay,
-                             optimization=args.optimization, backend=args.backend)
+        if args.batch:
+            files = build_modules(args.filename, args.output_dir, typed=args.typed,
+                                  python_only=args.python_only, optimization=args.optimization, backend=args.backend)
+        else:
+            files = build_module(args.filename[0], args.output_dir, module=args.module,
+                                 typed=args.typed, python_only=args.python_only, overlay=args.overlay,
+                                 optimization=args.optimization, backend=args.backend)
     except Exception as error:
         print(f"repy-aot: {error}", file=sys.stderr)
         return 1

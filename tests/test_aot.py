@@ -403,3 +403,46 @@ for x in bounds:
                                 capture_output=True, text=True,
                                 env={**os.environ, "REPY_PURE_PYTHON": "0"})
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_batch_aot_preflight_and_publication(self):
+        from restructuredpython.aot import build_modules
+        first = self.root / "alpha.py"
+        second = self.root / "beta.py"
+        first.write_text("def first(x): return x+1\n", encoding="utf-8")
+        second.write_text("def second(x): return x*2\n", encoding="utf-8")
+        output = self.root / "batch"
+        result = build_modules([first, second], output, python_only=True, backend="c")
+        self.assertEqual([p.name for p in result], ["alpha.py", "beta.py"])
+        self.assertEqual(result[0].read_bytes(), first.read_bytes())
+        self.assertEqual(result[1].read_bytes(), second.read_bytes())
+        with self.assertRaises(FileExistsError):
+            build_modules([first, second], output, python_only=True)
+        failure = self.root / "failed-batch"
+        second.write_text("def invalid(x): return arbitrary(x)\n", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            build_modules([first, second], failure, python_only=True, backend="c")
+        self.assertFalse(failure.exists())
+        other = self.root / "other"
+        other.mkdir()
+        duplicate = other / "ALPHA.py"
+        duplicate.write_bytes(first.read_bytes())
+        with self.assertRaises(ValueError):
+            build_modules([first, duplicate], failure, python_only=True)
+        self.assertFalse(failure.exists())
+
+    @unittest.skipUnless(os.getenv("REPY_TEST_AOT") == "1", "AOT compiler CI only")
+    def test_batch_direct_c_native_modules(self):
+        from restructuredpython.aot import build_modules
+        first = self.root / "alpha.py"
+        second = self.root / "beta.py"
+        first.write_text("def calculate(x): return x+1\n", encoding="utf-8")
+        second.write_text("def calculate(x): return x*2\n", encoding="utf-8")
+        output = self.root / "batch-native"
+        paths = build_modules([first, second], output, backend="c")
+        self.assertEqual(len(paths), 4)
+        result = subprocess.run([sys.executable, "-c",
+            "import alpha,beta; assert alpha.calculate(5)==6 and beta.calculate(5)==10; "
+            "assert alpha.calculate.__repy_native_kernel__==beta.calculate.__repy_native_kernel__=='direct_c'"],
+            cwd=output, capture_output=True, text=True,
+            env={**os.environ, "REPY_PURE_PYTHON": "0"})
+        self.assertEqual(result.returncode, 0, result.stderr)
