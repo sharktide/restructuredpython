@@ -79,3 +79,7 @@ A zero-initialized sum loop of the form `for x, y in zip(left, right): total += 
 ## Full-width checked integer multiplication
 
 The built-in native integer IR and dot-product kernels accept signed 64-bit multiplicands when the actual product fits in signed 64 bits. Small operands retain the inexpensive 32-bit guard; larger operands use sign-aware division checks before multiplication. Intermediate overflow and integers outside the native range still fall back to Python. IR literal encoding is unchanged, and the separate direct C AOT backend retains its existing multiplication guard. No wraparound or narrowing is permitted.
+
+## Packed signed int32 dot products
+
+The existing explicit integer `zip` dot product also accepts two one-dimensional, C-contiguous native-format signed `i` memoryviews backed by exact immutable bytes. Both buffers remain exported during the bounded scan; unaligned elements use `memcpy`, products widen to 64 bits, and every intermediate sum is checked. Non-strict zip truncation, genuine built-in zip identity, overflow fallback and the 32,768-pair limit remain unchanged. Mixed views and lists, mutable exporters (even read-only views), strided/unsupported formats and released views use the original Python path. No NumPy dependency or approximate arithmetic is introduced.

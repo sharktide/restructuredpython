@@ -213,8 +213,10 @@ def workloads():
     integers = memoryview(struct.pack("i" * len(tokens), *tokens)).cast("i")
     weights = [rng.randrange(-100, 100) for _ in tokens]
     wide = [value * 2**32 for value in tokens]
+    packed_weights = memoryview(struct.pack("i" * len(weights), *weights)).cast("i")
     return [
         ("integer_dot_product", baseline_dot, "integer_dot", (tokens, weights)),
+        ("packed_int32_dot_product", baseline_dot, "integer_dot", (integers, packed_weights)),
         ("wide_integer_dot_product", baseline_dot, "integer_dot", (wide, weights)),
         ("immutable_int32_buffer_sum", baseline_usage, "total_usage", (integers,)),
         ("float_list_sum", baseline_floats, "sum_float_values", (floats,)),
