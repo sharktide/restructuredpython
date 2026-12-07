@@ -505,3 +505,61 @@ assert demo.total(0,10,1)==45
                                 capture_output=True, text=True,
                                 env={**os.environ, "REPY_PURE_PYTHON": "0"})
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+    def test_direct_c_inline_plan(self):
+        from restructuredpython.direct_c import plan_direct_c
+        plan = plan_direct_c(b"def square(x): return x*x\ndef f(x): return square(x)+1\n", "demo")
+        self.assertEqual(plan.dependencies, (("f", ("square",)),))
+        self.assertIn("long long inline", plan.c_source)
+        for source in (
+            b"def f(x): return f(x)+1\n",
+            b"def square(x): return x*x\ndef f(square): return square(1)+1\n",
+            b"def square(x): return x*x\ndef f(x): return square(x=x)+1\n",
+        ):
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                plan_direct_c(source, "demo")
+
+    @unittest.skipUnless(os.getenv("REPY_TEST_AOT") == "1", "AOT compiler CI only")
+    def test_direct_c_guarded_inlining_parity(self):
+        self.source.write_text(
+            "def square(x): return x*x\n"
+            "def weighted(values,scale):\n"
+            "    total=0\n    for x in values:\n"
+            "        total+=square(x)*scale\n    return total\n"
+            "def divide(x,y): return x//y\n"
+            "def scalar(x,y): return divide(x,y)+1\n",
+            encoding="utf-8")
+        dest = self.root / "direct-inline"
+        build_module(self.source, dest, backend="c")
+        program = r"""
+import demo, importlib, sys
+native = importlib.import_module(next(n for n in sys.modules if n.startswith('_repy_c_')))
+assert native.weighted([2,3],2)==26
+for values in ([],[1,2,3],[-1,-3],[2**90],[True,3],[2.5,3]):
+    assert demo.weighted(values,3)==demo.weighted.__wrapped__(values,3)
+assert native.scalar(-7,3)==-2
+try:
+    demo.scalar(1,0)
+except ZeroDivisionError:
+    pass
+else:
+    raise AssertionError('missing error')
+square=demo.square
+seen=[]
+def replacement(x):
+    seen.append(x)
+    return 7
+demo.square=replacement
+assert demo.weighted([2,3],2)==28
+assert seen==[2,3]
+demo.square=square
+assert demo.weighted([2,3],2)==26
+square.__wrapped__.__code__=(lambda x: x+10).__code__
+assert square(2)==12
+assert demo.weighted([2,3],2)==50
+"""
+        result = subprocess.run([sys.executable, "-c", program], cwd=dest,
+                                capture_output=True, text=True,
+                                env={**os.environ, "REPY_PURE_PYTHON": "0"})
+        self.assertEqual(result.returncode, 0, result.stderr)
