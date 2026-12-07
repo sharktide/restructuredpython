@@ -1283,7 +1283,60 @@ error:
     return NULL;
 }
 
+
+static int ascii_identifier_start(Py_UCS4 ch) {
+    return ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+}
+
+/* A deliberately tiny subset of PEP 701/750: single-quoted ASCII text
+ * with optional {ASCII_identifier} fields. No escapes, triple quotes,
+ * conversions, format specs, debug syntax or nested expressions.
+ * Return None for everything else; CPython remains authoritative. */
+static PyObject *native_simple_literal_end(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *line;
+    Py_ssize_t start;
+    int templates;
+    if (!PyArg_ParseTuple(args, "Unp:simple_literal_end", &line, &start, &templates)) return NULL;
+    Py_ssize_t n = PyUnicode_GET_LENGTH(line);
+    if (start < 0 || start >= n) {
+        PyErr_SetString(PyExc_ValueError, "literal start outside line");
+        return NULL;
+    }
+    int kind = PyUnicode_KIND(line);
+    const void *data = PyUnicode_DATA(line);
+    Py_ssize_t i = start;
+    Py_UCS4 first = PyUnicode_READ(kind, data, i++);
+    if (format_letter(first, templates)) {
+        if (i < n && raw_letter(PyUnicode_READ(kind, data, i))) ++i;
+    } else if (raw_letter(first) && i < n && format_letter(PyUnicode_READ(kind, data, i), templates)) {
+        ++i;
+    } else Py_RETURN_NONE;
+    if (i >= n) Py_RETURN_NONE;
+    Py_UCS4 quote = PyUnicode_READ(kind, data, i++);
+    if (quote != '\'' && quote != '"') Py_RETURN_NONE;
+    if (n-i >= 2 && PyUnicode_READ(kind, data, i) == quote &&
+                    PyUnicode_READ(kind, data, i+1) == quote) Py_RETURN_NONE;
+    while (i < n) {
+        Py_UCS4 ch = PyUnicode_READ(kind, data, i++);
+        if (ch == quote) return PyLong_FromSsize_t(i);
+        if (ch < 32 || ch > 126 || ch == '\\' || ch == '}') Py_RETURN_NONE;
+        if (ch == '{') {
+            if (i >= n || !ascii_identifier_start(PyUnicode_READ(kind, data, i))) Py_RETURN_NONE;
+            ++i;
+            while (i < n) {
+                ch = PyUnicode_READ(kind, data, i);
+                if (!(ascii_identifier_start(ch) || (ch >= '0' && ch <= '9'))) break;
+                ++i;
+            }
+            if (i >= n || PyUnicode_READ(kind, data, i++) != '}') Py_RETURN_NONE;
+        }
+    }
+    Py_RETURN_NONE;
+}
+
 static PyMethodDef methods[] = {
+    {"simple_literal_end", native_simple_literal_end, METH_VARARGS, "Find end of a restricted simple formatted literal."},
     {"lex_batch", native_lex_batch, METH_VARARGS, "Scan up to 128 independent complete lines."},
     {"formatted_start", native_formatted_start, METH_VARARGS, "Find the first visible formatted-string prefix."},
     {"group_bounds", native_group_bounds, METH_O, "Locate outer balanced groups."},
