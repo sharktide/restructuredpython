@@ -72,7 +72,7 @@ class ParallelProjectTests(unittest.TestCase):
             self.assertIsNone(_compile_project_source((a, root, 128, 0, True)))
             self.assertIn("str(1)", _compile_project_source((a, root, 128, 0, False)))
             self.assertEqual(repy.compile_project(config, check=True, workers=2),
-                             [root / "a.py", root / "b.py"])
+                             [root.resolve() / "a.py", root.resolve() / "b.py"])
             self.assertFalse((root / "a.py").exists())
             self.assertFalse((root / "b.py").exists())
             # ast.parse accepts this; complete Python compilation must reject it.

@@ -45,6 +45,13 @@ lowering stage. The public compiler resolves the source path/root and normalizes
 newlines once per top-level parse; public include splitting, root confinement,
 mode validation and source-map provenance remain intact.
 
+Simple single-line ASCII f-strings and template strings with only plain
+text and identifier replacement fields can bypass tokenizer setup in native
+builds. Escapes, non-ASCII content, triple quotes, format specs, conversions,
+nested expressions and other forms retain the authoritative CPython tokenizer.
+The same source masks and literal end offsets are retained, and the benchmark
+isolates the effect of the restricted native fast path.
+
 Optimization levels
 -------------------
 
