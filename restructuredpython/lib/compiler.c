@@ -631,8 +631,7 @@ static int checked_sub(long long a, long long b, long long *out) {
     return 1;
 }
 
-static PyObject *native_sum_integer_expression(PyObject *self, PyObject *args) {
-    (void)self;
+static PyObject *native_integer_expression(PyObject *args, int mode) {
     PyObject *values, *program;
     if (!PyArg_ParseTuple(args, "OO:sum_integer_expression", &values, &program)) return NULL;
     if (!PyTuple_CheckExact(program)) Py_RETURN_NOTIMPLEMENTED;
@@ -647,7 +646,7 @@ static PyObject *native_sum_integer_expression(PyObject *self, PyObject *args) {
         int overflow = 0;
         long long opcode = PyLong_AsLongLongAndOverflow(op, &overflow);
         if (PyErr_Occurred()) return NULL;
-        if (overflow || opcode < 0 || opcode > 14) Py_RETURN_NOTIMPLEMENTED;
+        if (overflow || opcode < 0 || opcode > 14 || (mode == 1 && opcode >= 8)) Py_RETURN_NOTIMPLEMENTED;
         long long operand = PyLong_AsLongLongAndOverflow(arg, &overflow);
         if (PyErr_Occurred()) return NULL;
         if (overflow || (opcode != 1 && operand != 0) ||
@@ -672,13 +671,19 @@ static PyObject *native_sum_integer_expression(PyObject *self, PyObject *args) {
     Py_ssize_t n = sequence_size(values);
     if (n < 0 || n > MAX_KERNEL_ITEMS || n > 262144 / (size / 2)) Py_RETURN_NOTIMPLEMENTED;
     long long total = 0;
+    /* List allocation may run GC. Do it before borrowing input items,
+     * then re-check the sequence size. All subsequent allocations are
+     * untracked integers or list storage, under the GIL. */
+    PyObject *output = mode == 0 ? NULL : PyList_New(0);
+    if (mode != 0 && output == NULL) return NULL;
+    if (sequence_size(values) != n) goto fallback;
     for (Py_ssize_t i = 0; i < n; ++i) {
         PyObject *item = sequence_item(values, i);
-        if (!item || !PyLong_CheckExact(item)) Py_RETURN_NOTIMPLEMENTED;
+        if (!item || !PyLong_CheckExact(item)) goto fallback;
         int overflow = 0;
         long long value = PyLong_AsLongLongAndOverflow(item, &overflow);
-        if (PyErr_Occurred()) return NULL;
-        if (overflow) Py_RETURN_NOTIMPLEMENTED;
+        if (PyErr_Occurred()) goto error;
+        if (overflow) goto fallback;
         long long stack[32];
         int sp = 0;
         for (Py_ssize_t j = 0; j < size / 2; ++j) {
@@ -689,16 +694,16 @@ static PyObject *native_sum_integer_expression(PyObject *self, PyObject *args) {
                 long long no = stack[--sp], yes = stack[--sp];
                 stack[sp-1] = stack[sp-1] ? yes : no;
             } else if (op == 5) {
-                if (stack[sp-1] == LLONG_MIN) Py_RETURN_NOTIMPLEMENTED;
+                if (stack[sp-1] == LLONG_MIN) goto fallback;
                 stack[sp-1] = -stack[sp-1];
             } else {
                 long long b = stack[--sp], a = stack[sp-1], result;
                 if (op == 2) {
-                    if (!checked_add(a, b, &result)) Py_RETURN_NOTIMPLEMENTED;
+                    if (!checked_add(a, b, &result)) goto fallback;
                 } else if (op == 3) {
-                    if (!checked_sub(a, b, &result)) Py_RETURN_NOTIMPLEMENTED;
+                    if (!checked_sub(a, b, &result)) goto fallback;
                 } else if (op == 6 || op == 7) {
-                    if (b == 0 || (a == LLONG_MIN && b == -1)) Py_RETURN_NOTIMPLEMENTED;
+                    if (b == 0 || (a == LLONG_MIN && b == -1)) goto fallback;
                     long long quotient = a / b, remainder = a % b;
                     /* C truncates toward zero, while Python floors. */
                     if (remainder != 0 && ((remainder < 0) != (b < 0))) {
@@ -719,19 +724,54 @@ static PyObject *native_sum_integer_expression(PyObject *self, PyObject *args) {
                     /* A conservative 32-bit multiplicand guard makes the
                      * product fit signed 64-bit on all supported platforms. */
                     if (a < -2147483648LL || a > 2147483647LL ||
-                        b < -2147483648LL || b > 2147483647LL) Py_RETURN_NOTIMPLEMENTED;
+                        b < -2147483648LL || b > 2147483647LL) goto fallback;
                     result = a * b;
                 }
                 stack[sp-1] = result;
             }
         }
-        if (!checked_add(total, stack[0], &total)) Py_RETURN_NOTIMPLEMENTED;
+        if (mode == 0) {
+            if (!checked_add(total, stack[0], &total)) goto fallback;
+        } else if (mode == 1) {
+            PyObject *mapped = PyLong_FromLongLong(stack[0]);
+            if (mapped == NULL) goto error;
+            int status = PyList_Append(output, mapped);
+            Py_DECREF(mapped);
+            if (status < 0) goto error;
+        } else if (stack[0] && PyList_Append(output, item) < 0) {
+            goto error;
+        }
     }
-    if (PyErr_CheckSignals() < 0) return NULL;
-    return PyLong_FromLongLong(total);
+    if (PyErr_CheckSignals() < 0) goto error;
+    return mode == 0 ? PyLong_FromLongLong(total) : output;
+
+fallback:
+    Py_XDECREF(output);
+    Py_RETURN_NOTIMPLEMENTED;
+error:
+    Py_XDECREF(output);
+    return NULL;
+}
+
+
+static PyObject *native_sum_integer_expression(PyObject *self, PyObject *args) {
+    (void)self;
+    return native_integer_expression(args, 0);
+}
+
+static PyObject *native_map_integer_expression(PyObject *self, PyObject *args) {
+    (void)self;
+    return native_integer_expression(args, 1);
+}
+
+static PyObject *native_filter_integer_expression(PyObject *self, PyObject *args) {
+    (void)self;
+    return native_integer_expression(args, 2);
 }
 
 static PyMethodDef methods[] = {
+    {"map_integer_expression", native_map_integer_expression, METH_VARARGS, "Map a bounded integer expression."},
+    {"filter_integer_expression", native_filter_integer_expression, METH_VARARGS, "Filter exact integers with bounded IR."},
     {"sum_integer_expression", native_sum_integer_expression, METH_VARARGS, "Reduce a bounded integer expression IR."},
     {"sum_field_pair_ints", native_sum_field_pair_ints, METH_VARARGS, "Fuse two guarded integer record reductions."},
     {"sum_field_lengths", native_sum_field_lengths, METH_VARARGS, "Sum exact string field lengths."},

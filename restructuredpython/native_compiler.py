@@ -187,6 +187,44 @@ def _recognize_byte_count(body, names):
             and isinstance(update.op, ast.Add) and _constant(update.value, 1))
 
 
+def _recognize_integer_list(body, names):
+    if len(body) != 3 or len(names) != 1:
+        return None
+    init, loop, ret = body
+    if not (isinstance(init, ast.Assign) and len(init.targets) == 1
+            and isinstance(init.targets[0], ast.Name)
+            and isinstance(init.value, ast.List) and not init.value.elts
+            and isinstance(loop, ast.For) and isinstance(loop.target, ast.Name)
+            and _name(loop.iter, names[0]) and not loop.orelse and len(loop.body) == 1
+            and isinstance(ret, ast.Return)):
+        return None
+    output, item = init.targets[0].id, loop.target.id
+    if len({output, item, names[0]}) != 3 or not _name(ret.value, output):
+        return None
+    statement = loop.body[0]
+    predicate = None
+    if isinstance(statement, ast.If) and not statement.orelse and len(statement.body) == 1:
+        predicate = statement.test
+        statement = statement.body[0]
+    if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
+        return None
+    call = statement.value
+    if not (isinstance(call.func, ast.Attribute) and call.func.attr == "append"
+            and _name(call.func.value, output) and len(call.args) == 1 and not call.keywords):
+        return None
+    if predicate is not None:
+        if not _name(call.args[0], item):
+            return None
+        program = _integer_expression(predicate, item)
+        return ("filter_integer_expression", program) if program is not None else None
+    program = _integer_expression(call.args[0], item)
+    # Mapping must produce actual Python ints; comparisons and conditional
+    # expressions may return bools or select the original object.
+    if program is not None and all(op < 8 for op in program[::2]) and not _name(call.args[0], item):
+        return ("map_integer_expression", program)
+    return None
+
+
 def recognize(fn):
     """Return a kernel ID for a structurally identical supported function."""
     args = fn.args
@@ -196,6 +234,9 @@ def recognize(fn):
         return None
     names = [arg.arg for arg in args.args]
     body = _body(fn)
+    list_kernel = _recognize_integer_list(body, names)
+    if list_kernel is not None:
+        return list_kernel
     if _recognize_byte_count(body, names):
         return "count_byte"
     if len(names) == 1:
@@ -314,7 +355,7 @@ def _valid_kernel_arguments(args):
         return False
     if args[0].value in {"sum_lengths", "sum_ints", "contains_any", "count_byte"}:
         return len(args) == 1
-    if args[0].value == "sum_integer_expression":
+    if args[0].value in {"sum_integer_expression", "map_integer_expression", "filter_integer_expression"}:
         if len(args) != 2 or not isinstance(args[1], ast.Tuple):
             return False
         try:

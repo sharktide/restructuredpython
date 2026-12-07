@@ -21,8 +21,8 @@ else:
 
 def native_function(kernel, field=None):
     record_kernel = kernel in {"sum_field_lengths", "sum_field_ints", "sum_field_pair_ints"}
-    expression_kernel = kernel == "sum_integer_expression"
-    if kernel not in {"count_byte", "sum_integer_expression", "sum_lengths", "sum_ints", "contains_any", "sum_field_lengths", "sum_field_ints", "sum_field_pair_ints"}:
+    expression_kernel = kernel in {"sum_integer_expression", "map_integer_expression", "filter_integer_expression"}
+    if kernel not in {"map_integer_expression", "filter_integer_expression", "count_byte", "sum_integer_expression", "sum_lengths", "sum_ints", "contains_any", "sum_field_lengths", "sum_field_ints", "sum_field_pair_ints"}:
         raise ValueError(f"Unknown native kernel: {kernel}")
     if record_kernel and not _valid_record_field(field):
         raise ValueError("Native record kernels require one to four literal string fields of at most 128 characters each")
@@ -30,6 +30,8 @@ def native_function(kernel, field=None):
         raise ValueError('Fused record reductions require exactly two string fields')
     if expression_kernel and not valid_integer_program(field):
         raise ValueError('Invalid native integer expression program')
+    if kernel == 'map_integer_expression' and any(op >= 8 for op in field[::2]):
+        raise ValueError('Native integer mapping requires an integer-valued expression')
     if not (record_kernel or expression_kernel) and field is not None:
         raise ValueError("Unexpected field for native kernel")
 
