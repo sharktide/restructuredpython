@@ -143,7 +143,7 @@ class NativeParityTests(unittest.TestCase):
             self.assertEqual(actual, expected)
         native = parser._native
         self.assertEqual(len(native.lex_batch(["x"] * 200, 0, True, True)), 128)
-        self.assertEqual(native.lex_batch(["x", "f'x'", "y"], 0, True, True),
+        self.assertEqual(native.lex_batch(["x", "f'{x+1}'", "y"], 0, True, True),
                          [("x", "x", 1, False)])
         self.assertEqual(native.lex_batch(["x", "'''a", "y"], 0, True, True),
                          [("x", "x", 1, False)])
@@ -198,6 +198,32 @@ class NativeParityTests(unittest.TestCase):
                 self.assertIsNone(quote)
                 expected.append((line, mask, offset, False))
             self.assertEqual(result, expected)
+
+    def test_batch_simple_formatted_literals(self):
+        native = parser._native
+        line = "f'x' + RF\"{name}\" + t'hello'"
+        self.assertEqual(native.lex_batch([line], 0, True, True),
+                         [(line, " "*4 + " + " + " "*10 + " + " + " "*8, len(line), False)])
+        self.assertEqual(native.lex_batch(["f'x'", "f'{x+1}'", "y"], 0, True, True),
+                         [("f'x'", "    ", 4, False)])
+        self.assertEqual(native.lex_batch(["f'x'", "t'{x}'"], 0, True, False),
+                         [("f'x'", "    ", 4, False), ("t'{x}'", "t     ", 6, False)])
+        if parser._FSTRING_START is None:
+            return
+        rng = random.Random(584)
+        fixtures = ["f'abc' + f'{name}' # comment", "变量 = rf'{name}' + '😀'",
+                    "x = f'abc' + f'{x+1}'", "x = f'{{text}}' + f'plain'",
+                    "x = f'abc' + f'''multiline\nhello'''\n"]
+        if parser._TSTRING_START is not None:
+            fixtures += ["x = t'{name}' + tr'plain'", "x = t'{name!r}'"]
+        for _ in range(200):
+            stages = [rng.choice(("f'plain'", "rf'{name}'", 'F"hello {x}"',
+                                  "'😀'", "f'{x+1}'", "f'{{x}}'")) for _ in range(12)]
+            fixtures.append("value = " + " + ".join(stages) + " # comment")
+        for source in fixtures:
+            actual = list(parser._source_lines(source))
+            with patch.multiple(parser, _lex_batch=None, _simple_literal_end=None):
+                self.assertEqual(actual, list(parser._source_lines(source)), source)
 
     def test_complete_transpilation(self):
         code = '''if True {
