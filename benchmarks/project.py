@@ -7,7 +7,7 @@ import timeit
 from unittest.mock import patch
 
 from restructuredpython import compile_project
-from restructuredpython.restructuredpython import _generate, parse
+from restructuredpython.restructuredpython import _generate, parse, _validate_output_path
 
 
 def main():
@@ -36,6 +36,28 @@ def main():
         print(f"Individual tasks: {individual:.6f}s")
         print(f"Batched tasks: {batched:.6f}s")
         print(f"Project scheduling speedup: {individual/batched:.2f}x")
+
+        sources = sorted(root.glob("*.repy"))
+        def old_preflight():
+            keys = []
+            for source in sources:
+                source.resolve()
+                target = source.with_suffix(".py")
+                if target.is_symlink() or target.resolve() == source.resolve() or (
+                    target.exists() and source.exists() and source.samefile(target)
+                ):
+                    raise ValueError("unsafe output")
+                if target.exists() and not target.is_file():
+                    raise ValueError("unsafe output")
+                keys.append(str(target.resolve()).casefold())
+            return keys
+        def new_preflight():
+            return [str(_validate_output_path(source, resolved_source=source.resolve())[1]).casefold()
+                    for source in sources]
+        assert old_preflight() == new_preflight()
+        before = statistics.median(timeit.repeat(old_preflight, number=1, repeat=args.repeat))
+        after = statistics.median(timeit.repeat(new_preflight, number=1, repeat=args.repeat))
+        print(f"Project output preflight: {before:.6f}s -> {after:.6f}s ({before/after:.2f}x)")
 
         # Compare identical ordinary-Python input, excluding publication.
         source = root / "ordinary.repy"

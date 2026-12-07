@@ -272,19 +272,40 @@ def parse_with_source_map(source_code, *, filename='.', mode='classic', include_
     return SourceMapResult(generated, tuple(origins))
 
 
-def _output_path(source, output=None):
+def _validate_output_path(source, output=None, *, resolved_source=None):
+    """Return a validated output and its resolved path from one preflight."""
     target = Path(output) if output is not None else source.with_suffix(".py")
     if target.suffix.lower() != ".py":
         raise ValueError(f"Output must be a .py file: {target}")
-    if target.is_symlink():
+    try:
+        metadata = target.lstat()
+    except FileNotFoundError:
+        metadata = None
+    if metadata is not None and stat.S_ISLNK(metadata.st_mode):
         raise ValueError(f"Output must not be a symbolic link: {target}")
-    if target.resolve() == source.resolve() or (
-        target.exists() and source.exists() and source.samefile(target)
-    ):
+    resolved_target = target.resolve()
+    if resolved_source is None:
+        resolved_source = source.resolve()
+    if resolved_target == resolved_source:
         raise ValueError("Output must not overwrite the source file")
-    if target.exists() and not target.is_file():
-        raise ValueError(f"Output must be a regular file: {target}")
-    return target
+    if metadata is not None:
+        # Compare file identity, not just spelling, to reject hardlinks.
+        # Use stat on the target (rather than lstat metadata) for Windows
+        # junction/reparse-point behavior consistent with Path.samefile.
+        try:
+            source_metadata = source.stat()
+        except FileNotFoundError:
+            source_metadata = None
+        target_metadata = target.stat()
+        if source_metadata is not None and os.path.samestat(source_metadata, target_metadata):
+            raise ValueError("Output must not overwrite the source file")
+        if not stat.S_ISREG(target_metadata.st_mode):
+            raise ValueError(f"Output must be a regular file: {target}")
+    return target, resolved_target
+
+
+def _output_path(source, output=None):
+    return _validate_output_path(source, output)[0]
 
 
 def _generate(source, *, include_root=None, mode="classic", max_unroll=None, optimization=None, _header_cache=None):
@@ -482,12 +503,13 @@ def compile_project(filename, *, mode=None, check=False, max_unroll=None,
     pairs = []
     seen = {}
     for source in files:
-        if not source.resolve().is_relative_to(root):
+        resolved_source = source.resolve()
+        if not resolved_source.is_relative_to(root):
             raise ValueError(f"Project source escapes project root: {source}")
-        target = _output_path(source)
+        target, resolved_target = _validate_output_path(source, resolved_source=resolved_source)
         # Conservative case-folding prevents collisions on case-insensitive
         # filesystems, including macOS volumes.
-        key = str(target.resolve()).casefold()
+        key = str(resolved_target).casefold()
         if key in seen:
             raise ValueError(f"Output collision: {seen[key]} and {source} -> {target}")
         seen[key] = source
