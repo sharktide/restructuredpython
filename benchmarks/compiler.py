@@ -139,6 +139,19 @@ def main():
         assert parser._lower_group(sparse, sparse) == sparse_output
         dense_time = median_seconds(lambda: parser._lower_group(sparse, sparse), args.repeat)
 
+    sparse_mask = ("variable_name_" * 80 + "(value)") * 2000
+    def previous_depth():
+        depth = 0
+        for char in sparse_mask:
+            if char in "([{":
+                depth += 1
+            elif char in ")]}":
+                depth = max(0, depth - 1)
+        return depth
+    assert previous_depth() == parser._depth_after_python(sparse_mask)
+    previous_depth_time = median_seconds(previous_depth, args.repeat)
+    sparse_depth_time = median_seconds(lambda: parser._depth_after_python(sparse_mask), args.repeat)
+
     print(f"Input: {len(lines):,} lines; {len(code.encode('utf-8')):,} UTF-8 bytes")
     print(f"{'Operation':<24} {'Python (s)':>12} {'C (s)':>12} {'Speedup':>10}")
     for label, reference_time, native_time in (
@@ -151,6 +164,7 @@ def main():
         ("Source line iteration", individual_lines_time, batch_lines_time),
         ("Simple formatted batches", formatted_single, formatted_batch),
         ("Sparse expression lowering", dense_time, sparse_time),
+        ("Sparse Python depth scan", previous_depth_time, sparse_depth_time),
         ("Repeated placeholders", uncached_placeholders, cached_placeholders),
         ("For-target separators", prefix_time, filter_time),
         ("Simple formatted literals", old_literal_compile, native_compile),
