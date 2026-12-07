@@ -63,6 +63,29 @@ def _build_extension(module, source, build, output, typed):
     return binary
 
 
+def _build_direct_extension(plan, build, output):
+    try:
+        from setuptools import Distribution, Extension
+    except ImportError as error:
+        raise RuntimeError("Install setuptools to build the direct C backend") from error
+    source = build / "kernel.c"
+    source.write_text(plan.c_source, encoding="ascii")
+    distribution = Distribution({"name": "repy-direct-c-local",
+                                 "ext_modules": [Extension(plan.companion, [str(source)])]})
+    command = distribution.get_command_obj("build_ext")
+    command.ensure_finalized()
+    command.build_lib = str(output)
+    command.build_temp = str(build / "objects")
+    command.inplace = False
+    command.force = True
+    command.run()
+    binary = Path(command.get_ext_fullpath(plan.companion))
+    if (not binary.is_file() or not binary.resolve().is_relative_to(output.resolve())
+            or not any(binary.name.endswith(s) for s in importlib.machinery.EXTENSION_SUFFIXES)):
+        raise RuntimeError("Direct C backend did not produce a valid extension artifact")
+    return binary
+
+
 def _generated_bytes(source, optimization):
     if source.suffix.lower() == ".repy":
         generated = parse(source.read_text(encoding="utf-8-sig"), filename=source,
@@ -92,12 +115,16 @@ def _generated_bytes(source, optimization):
 
 
 def build_module(filename, output_dir, *, module=None, typed=False, python_only=False,
-                 overlay=False, optimization=None):
+                 overlay=False, optimization=None, backend="cython"):
     """Build one trusted source into a new output directory; return artifact paths.
 
     The destination must not exist. Build in a sibling temporary directory,
     so failed compilation never replaces an existing application artifact.
     """
+    if backend not in {"cython", "c"}:
+        raise ValueError("Unknown AOT backend")
+    if backend == "c" and (typed or overlay):
+        raise ValueError("Direct C backend does not support --typed or --overlay")
     source = Path(filename).resolve()
     if source.suffix.lower() not in {".repy", ".py"} or not source.is_file():
         raise ValueError("Expected a regular .repy or .py source file")
@@ -111,13 +138,17 @@ def build_module(filename, output_dir, *, module=None, typed=False, python_only=
     if not destination.parent.is_dir():
         raise ValueError("Output directory parent must already exist")
     generated = _generated_bytes(source, optimization)
+    plan = None
+    if backend == "c":
+        from .direct_c import plan_direct_c
+        plan = plan_direct_c(generated, module)
     relative = Path(*parts).with_suffix(".py")
     with tempfile.TemporaryDirectory(prefix=".repy-aot-", dir=destination.parent) as temp:
         staging = Path(temp)
         output = staging / "output"
         fallback = output / relative
         fallback.parent.mkdir(parents=True)
-        fallback.write_bytes(generated)
+        fallback.write_bytes(plan.wrapper(generated) if plan is not None and not python_only else generated)
         artifacts = [relative]
         if not python_only:
             build = staging / "build"
@@ -127,7 +158,8 @@ def build_module(filename, output_dir, *, module=None, typed=False, python_only=
             build_source = build / relative
             build_source.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(fallback, build_source)
-            binary = _build_extension(module, build_source, build, output, typed)
+            binary = (_build_direct_extension(plan, build, output) if plan is not None
+                      else _build_extension(module, build_source, build, output, typed))
             artifacts.append(binary.relative_to(output))
         # mkdir reserves the destination without replacing an existing directory.
         # The build is complete before publication; directory copying is not atomic.
@@ -148,13 +180,15 @@ def main(argv=None):
     cli.add_argument("--overlay", action="store_true", help="Emit a dotted module for overlay into an existing package tree")
     cli.add_argument("-O", "--optimization", type=int, choices=range(4),
                      help="Explicit AST optimization level; Python defaults to O0")
+    cli.add_argument("--backend", choices=("cython", "c"), default="cython",
+                     help="AOT backend; c opts into bounded direct C generation")
     cli.add_argument("--typed", action="store_true", help="Opt into Cython annotation typing (may change semantics)")
     cli.add_argument("--python-only", action="store_true", help="Emit just the generated Python fallback")
     args = cli.parse_args(argv)
     try:
         files = build_module(args.filename, args.output_dir, module=args.module,
                              typed=args.typed, python_only=args.python_only, overlay=args.overlay,
-                             optimization=args.optimization)
+                             optimization=args.optimization, backend=args.backend)
     except Exception as error:
         print(f"repy-aot: {error}", file=sys.stderr)
         return 1
