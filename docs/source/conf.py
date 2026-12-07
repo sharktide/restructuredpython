@@ -20,11 +20,10 @@ html_title = "reStructuredPython"
 html_css_files = ["repy-docs.css"]
 html_theme_options = {
     "sidebar_hide_name": False,
+    "navigation_with_keys": True,
     "light_css_variables": {
         "color-brand-primary": "#345cc4",
         "color-brand-content": "#345cc4",
-        "font-stack": "system-ui, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif",
-        "font-stack--monospace": "ui-monospace, SFMono-Regular, Consolas, Liberation Mono, monospace",
     },
     "dark_css_variables": {
         "color-brand-primary": "#9cb5ff",

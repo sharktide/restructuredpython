@@ -43,7 +43,8 @@ features that work for your code.
              return f"Hello, {name}!"
          }
 
-         "  Python  " |> str.strip |> greet |> print
+         name = "  Python  " |> str.strip
+         name |> greet |> print
 
    .. container:: repy-code-pane
 
@@ -56,7 +57,8 @@ features that work for your code.
          def greet(name):
              return f"Hello, {name}!"
 
-         print(greet(str.strip("  Python  ")))
+         name = str.strip("  Python  ")
+         print(greet(name))
 
    .. container:: repy-code-caption
 

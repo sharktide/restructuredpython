@@ -1,6 +1,6 @@
 /* REPY documentation: local styles layered over Furo.
    No external fonts, scripts, theme replacement or network assets. */
-:root {
+body {
   --repy-radius: .625rem;
   --repy-border: var(--color-background-border, #d8dce4);
   --repy-muted: var(--color-foreground-secondary, #626875);
@@ -9,6 +9,7 @@
   --repy-accent: var(--color-brand-content, #345cc4);
   --repy-code: var(--color-code-background, var(--repy-surface));
   --repy-ink: var(--color-foreground-primary, #20232a);
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
 /* Comfortable reading measure, without sacrificing room for examples. */
@@ -20,6 +21,7 @@ article[role="main"], .article-container {
 }
 article[role="main"] {
   line-height: 1.68;
+  container-type: inline-size;
 }
 article h1 {
   font-weight: 720;
@@ -183,7 +185,7 @@ article table.docutils th {
   background: var(--repy-surface);
   border-bottom: 1px solid var(--repy-border);
   padding: .6rem .9rem;
-  font-family: var(--font-stack--monospace, monospace);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: .77rem;
   font-weight: 600;
 }
@@ -261,6 +263,14 @@ article .repy-code-pane div.highlight pre {
   font-size: .9rem;
 }
 
+@container (max-width: 38rem) {
+  .repy-showcase, .repy-card-grid { grid-template-columns: minmax(0, 1fr); }
+  .repy-code-pane + .repy-code-pane {
+    border-inline-start: 0;
+    border-top: 1px solid var(--repy-border);
+  }
+  article .repy-code-pane div.highlight pre { min-height: 0; }
+}
 @media (max-width: 45rem) {
   .repy-showcase, .repy-card-grid { grid-template-columns: minmax(0, 1fr); }
   .repy-code-pane + .repy-code-pane {
