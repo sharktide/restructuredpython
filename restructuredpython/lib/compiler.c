@@ -7,6 +7,8 @@
  */
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
+#include <math.h>
+#include <string.h>
 #include <string.h>
 #include <limits.h>
 
@@ -769,7 +771,89 @@ static PyObject *native_filter_integer_expression(PyObject *self, PyObject *args
     return native_integer_expression(args, 2);
 }
 
+
+/* Explicit float accumulation in the original left-to-right order. No
+ * reassociation, compensated sum, narrowing, or fused multiply-add.
+ * Nonfinite inputs/results use the original Python implementation. */
+static int add_float_value(double value, double *total) {
+    if (!isfinite(value)) return 0;
+    /* Force binary64 rounding at each step even on targets with excess
+     * floating-point evaluation precision. */
+    volatile double next = *total + value;
+    if (!isfinite(next)) return 0;
+    *total = next;
+    return 1;
+}
+
+static PyObject *sum_immutable_float_view(PyObject *value) {
+    /* Exact memoryviews backed by exact immutable bytes only. Keep the
+     * GIL and an exported buffer for the lifetime of this scan. */
+    Py_buffer view;
+    if (PyObject_GetBuffer(value, &view, PyBUF_FORMAT | PyBUF_STRIDES) < 0) {
+        if (PyErr_ExceptionMatches(PyExc_ValueError) || PyErr_ExceptionMatches(PyExc_BufferError)) {
+            PyErr_Clear();
+            Py_RETURN_NOTIMPLEMENTED;
+        }
+        return NULL;
+    }
+    PyObject *base = PyMemoryView_GET_BASE(value);
+    if (base == NULL || !PyBytes_CheckExact(base)) {
+        PyBuffer_Release(&view);
+        Py_RETURN_NOTIMPLEMENTED;
+    }
+    int kind = 0;
+    if (view.format != NULL && strcmp(view.format, "d") == 0 && view.itemsize == sizeof(double))
+        kind = 2;
+    else if (view.format != NULL && strcmp(view.format, "f") == 0 && view.itemsize == sizeof(float))
+        kind = 1;
+    if (!kind || view.ndim != 1 || !PyBuffer_IsContiguous(&view, 'C') ||
+            view.len < 0 || view.len % view.itemsize != 0 ||
+            view.len / view.itemsize > MAX_KERNEL_ITEMS || (view.len && view.buf == NULL)) {
+        PyBuffer_Release(&view);
+        Py_RETURN_NOTIMPLEMENTED;
+    }
+    double total = 0.0;
+    const unsigned char *data = (const unsigned char *)view.buf;
+    Py_ssize_t n = view.len / view.itemsize;
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        double number;
+        /* Buffer alignment is not guaranteed. memcpy is safe for unaligned
+         * data and the native format uses the platform's float representation. */
+        if (kind == 2) {
+            memcpy(&number, data + i * view.itemsize, sizeof(number));
+        } else {
+            float small;
+            memcpy(&small, data + i * view.itemsize, sizeof(small));
+            number = (double)small;
+        }
+        if (!add_float_value(number, &total)) {
+            PyBuffer_Release(&view);
+            Py_RETURN_NOTIMPLEMENTED;
+        }
+    }
+    PyBuffer_Release(&view);
+    if (PyErr_CheckSignals() < 0) return NULL;
+    return PyFloat_FromDouble(total);
+}
+
+static PyObject *native_sum_floats(PyObject *self, PyObject *value) {
+    (void)self;
+    if (PyErr_CheckSignals() < 0) return NULL;
+    if (PyMemoryView_Check(value)) return sum_immutable_float_view(value);
+    Py_ssize_t n = sequence_size(value);
+    if (n < 0 || n > MAX_KERNEL_ITEMS) Py_RETURN_NOTIMPLEMENTED;
+    double total = 0.0;
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        PyObject *item = sequence_item(value, i);
+        if (item == NULL || !PyFloat_CheckExact(item)) Py_RETURN_NOTIMPLEMENTED;
+        if (!add_float_value(PyFloat_AS_DOUBLE(item), &total)) Py_RETURN_NOTIMPLEMENTED;
+    }
+    if (PyErr_CheckSignals() < 0) return NULL;
+    return PyFloat_FromDouble(total);
+}
+
 static PyMethodDef methods[] = {
+    {"sum_floats", native_sum_floats, METH_O, "Sum exact finite floats in original order."},
     {"map_integer_expression", native_map_integer_expression, METH_VARARGS, "Map a bounded integer expression."},
     {"filter_integer_expression", native_filter_integer_expression, METH_VARARGS, "Filter exact integers with bounded IR."},
     {"sum_integer_expression", native_sum_integer_expression, METH_VARARGS, "Reduce a bounded integer expression IR."},
