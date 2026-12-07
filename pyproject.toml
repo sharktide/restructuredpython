@@ -21,7 +21,7 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
-aot = ["Cython>=3.1,<4", "setuptools>=84.2.1"]
+aot = ["Cython>=3.3.2,<4", "setuptools>=84.2.1"]
 
 [project.scripts]
 repy = "restructuredpython.restructuredpython:main"
