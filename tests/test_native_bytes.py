@@ -68,3 +68,20 @@ class NativeBytesTests(unittest.TestCase):
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             self.assertEqual(list(pool.map(self.total, [data]*8)), [sum(data)]*8)
             self.assertEqual(list(pool.map(lambda _: self.count(data, 7), range(8))), [8192]*8)
+
+
+class ByteVectorBoundaryTests(unittest.TestCase):
+    @unittest.skipUnless(NATIVE_AVAILABLE, "native extension required")
+    def test_every_byte_value_and_vector_tails(self):
+        from restructuredpython import _native
+        self.assertIn(_native.byte_kernel_backend(), ("sse2", "neon", "scalar"))
+        for length in tuple(range(34)) + (63, 64, 65, 65535, 65536, 65537, 262143, 262144, 262145):
+            data = (bytes(range(256)) * ((length + 255) // 256))[:length]
+            self.assertEqual(_native.sum_ints(data), sum(data), length)
+            for target in (0, 1, 127, 128, 254, 255):
+                self.assertEqual(_native.count_byte(data, target), data.count(bytes([target])), (length, target))
+        for target in range(256):
+            data = bytes([target]) * 257
+            self.assertEqual(_native.sum_ints(data), target * 257)
+            self.assertEqual(_native.count_byte(data, target), 257)
+            self.assertEqual(_native.count_byte(data, (target + 1) % 256), 0)
