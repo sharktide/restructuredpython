@@ -27,7 +27,7 @@ import tomllib
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
-from .parser import parse_repython, _parse_repython, _split_includes_details
+from .parser import parse_repython, split_includes, _parse_repython, _split_includes_details
 from .optimizer import optimize_python, validate_optimization
 from .native_compiler import validate_native_bindings
 from .unroll import DEFAULT_MAX_UNROLL, validate_max_unroll

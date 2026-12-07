@@ -93,6 +93,33 @@ class NativeParityTests(unittest.TestCase):
             with self.assertRaises(TypeError):
                 native(42)
 
+    def test_batch_stops_at_stateful_lines(self):
+        from unittest.mock import patch
+        fixtures = [
+            "if True {\n    x = '你好' |> str\n    y = 4\n}\n" * 200,
+            "x = '''literal\n/* not a comment */\n} |> f\n'''\n/* comment\nhello */\nx |> f\n",
+            "x = f'{value}'\n" + "y = '😀'\n" * 140,
+            "x = 'a\\\ncontinued'\n# comment\n",
+            "x = 1\n\u2003/* comment */\nx |> f\n",
+        ]
+        rng = random.Random(918)
+        for _ in range(50):
+            fixtures.append("\n".join(rng.choices(
+                ["x = 3", "x = '😀'", "# comment", "x |> str", "变量 = 3", ""], k=300)))
+        for code in fixtures:
+            actual = list(parser._source_lines(code))
+            with patch.object(parser, "_lex_batch", None):
+                expected = list(parser._source_lines(code))
+            self.assertEqual(actual, expected)
+        native = parser._native
+        self.assertEqual(len(native.lex_batch(["x"] * 200, 0, True, True)), 128)
+        self.assertEqual(native.lex_batch(["x", "f'x'", "y"], 0, True, True),
+                         [("x", "x", 1, False)])
+        self.assertEqual(native.lex_batch(["x", "'''a", "y"], 0, True, True),
+                         [("x", "x", 1, False)])
+        with self.assertRaises(ValueError):
+            native.lex_batch([], -1, False, False)
+
     def test_complete_transpilation(self):
         code = '''if True {
     name = "你好 👋" |> str.strip
@@ -108,7 +135,8 @@ class NativeParityTests(unittest.TestCase):
                             _group_bounds=parser._group_bounds_python,
                             _expression_separators=parser._expression_separators_python,
                             _coalesce_positions=parser._coalesce_positions_python,
-                            _formatted_start=parser._formatted_start_python):
+                            _formatted_start=parser._formatted_start_python,
+                            _lex_batch=None):
             expected = parser.parse_repython(code)
         self.assertEqual(actual, expected)
         compile(actual, "<native-parity>", "exec")

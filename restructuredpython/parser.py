@@ -306,7 +306,17 @@ def _source_lines(code):
     in_comment = False
     literal_end = None
     lines = code.split("\n")
-    for row, line in enumerate(lines):
+    row = 0
+    while row < len(lines):
+        if _lex_batch is not None and quote is None and literal_end is None and not in_comment:
+            batch = _lex_batch(lines, row, _FSTRING_START is not None, _TSTRING_START is not None)
+            if batch:
+                yield from batch
+                row += len(batch)
+                continue
+        line = lines[row]
+        current = row
+        row += 1
         continued = quote is not None or literal_end is not None
         stripped = line.lstrip()
         if in_comment or (not continued and stripped.startswith("/*")):
@@ -328,7 +338,7 @@ def _source_lines(code):
             # formatted-prefix scan is necessary.
             yield line, line, len(line), False
         else:
-            mask, quote, comment, literal_end = _lex_source_line(lines, row, quote, literal_end)
+            mask, quote, comment, literal_end = _lex_source_line(lines, current, quote, literal_end)
             yield line, mask, comment, continued
     if in_comment:
         raise SyntaxError("Unterminated multiline comment")
@@ -404,6 +414,7 @@ else:
         _native = None
 
 NATIVE_AVAILABLE = _native is not None
+_lex_batch = _native.lex_batch if NATIVE_AVAILABLE else None
 _lex_line = _native.lex_line if NATIVE_AVAILABLE else _lex_line_python
 _formatted_start = _native.formatted_start if NATIVE_AVAILABLE else _formatted_start_python
 _depth_after = _native.depth_after if NATIVE_AVAILABLE else _depth_after_python
@@ -692,6 +703,7 @@ def _lower_null_assignment(line, mask, comment):
 
 
 def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL, _line_origins=None):
+    """Convert REPY source to Python, preserving UTF-8 text and normal Python."""
     return _parse_repython(code, mode, max_unroll=max_unroll, _line_origins=_line_origins)
 
 

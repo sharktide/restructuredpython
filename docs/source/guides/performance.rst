@@ -34,6 +34,12 @@ corresponding directive is used, and skips unrelated diagnostic dispatch.
 Source-map line counts avoid constructing temporary lists of all lines.
 These fast paths retain the ordinary Python passthrough and existing errors.
 
+The native front end processes up to 128 independent complete lines per C
+call. It stops before a formatted literal, continued quote or C-style comment
+and resumes through the existing stateful Python path. The bounded batch
+retains identical code-point masks, comment offsets and line order. The
+benchmark isolates batch dispatch from the pre-existing native scanner.
+
 A successful Python grammar check during include discovery is reused by the
 lowering stage. The public compiler resolves the source path/root and normalizes
 newlines once per top-level parse; public include splitting, root confinement,
