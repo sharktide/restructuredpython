@@ -17,10 +17,11 @@ None, strings, bytes, nested tuples), not an immutable binding. Ordinary
 Python may reassign the name; subsequent compile-time declarations use
 the original build-time snapshot. No runtime imports are generated.
 
-Expressions support bounded exact integer arithmetic, single integer
-comparisons, unary operations, conditional expressions and tuples.
-constexpr bodies can use only their own simple parameters; no arbitrary
-calls, free variables, attributes, mutable values, exponentiation or shifts.
+Expressions support bounded exact integer arithmetic, chained integer
+comparisons, unary operations, conditional expressions, short-circuit boolean
+operators, immutable sequence indexing and tuples. constexpr bodies can use
+only their own simple parameters; no arbitrary calls, free variables,
+attributes or mutable values.
 Calls in const expressions may target a previously declared constexpr
 function using positional arguments only. Source units (including headers)
 have independent compile-time contexts. Declarations are module-level,
@@ -29,3 +30,33 @@ width. No application module is imported or executed during compilation.
 
 Runtime calls to a constexpr function are ordinary Python calls and are
 not automatically specialized; compile-time calls are explicit through const.
+
+
+## Boolean expressions, indexing and integer operators
+
+```repy
+constexpr valid_limit(x) = 0 < x <= 1024
+constexpr choose(x, fallback) = x or fallback
+const LIMIT = choose(0, 128)
+const IS_VALID = valid_limit(LIMIT)
+const MASK = (1 << 8) - 1
+const BUFFER = 2 ** 16
+const DEFAULT = ("small", "large")[-1]
+const FIRST = b"ABC"[0]
+const LAZY = False and (1 // 0)
+```
+
+* `and` and `or` return the selected operand, not a coerced boolean; unselected
+  operands are not evaluated. Chained comparisons evaluate each selected
+  operand once and stop at the first false comparison. Comparisons require
+  exact integers.
+* Indexing supports tuples, strings and bytes, including negative exact integer
+  indices. Slicing, boolean indices, mutable containers and arbitrary objects
+  are unsupported. An out-of-range index is a compile-time error.
+* Shifts and integer exponentiation require exact integers and a nonnegative
+  right operand no greater than 256. Results still must fit 256 bits.
+  Excessive shift counts and exponents are rejected before computation; the
+  largest intermediate integer power is bounded by the operand limits.
+* These additions are selected only through explicit const/constexpr syntax.
+  Ordinary Python is untouched. Compile-time checks are not applied to
+  ordinary runtime calls to the emitted Python function.
