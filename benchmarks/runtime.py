@@ -10,6 +10,21 @@ import restructuredpython as repy
 
 REPY = """
 <OPTIMIZE native=True>
+def mapped(values):
+    out = []
+    for x in values:
+        out.append(x*x + 3*x - 7)
+    return out
+
+<OPTIMIZE native=True>
+def filtered_list(values):
+    out = []
+    for x in values:
+        if x % 3 == 0:
+            out.append(x)
+    return out
+
+<OPTIMIZE native=True>
 def count_byte(data, target):
     total = 0
     for item in data:
@@ -140,6 +155,21 @@ def baseline_byte_count(data, target):
     return total
 
 
+def baseline_mapped(values):
+    out = []
+    for x in values:
+        out.append(x*x + 3*x - 7)
+    return out
+
+
+def baseline_filtered_list(values):
+    out = []
+    for x in values:
+        if x % 3 == 0:
+            out.append(x)
+    return out
+
+
 def workloads():
     rng = random.Random(42)
     messages = ["synthetic prompt 😀 你好 " * rng.randrange(1, 20) for _ in range(4096)]
@@ -150,6 +180,8 @@ def workloads():
     usage = [{"prompt_tokens": value, "completion_tokens": value // 2} for value in tokens]
     data = bytes(range(256)) * 256
     return [
+        ("integer_list_mapping", baseline_mapped, "mapped", (tokens,)),
+        ("integer_list_filtering", baseline_filtered_list, "filtered_list", (tokens,)),
         ("immutable_byte_count", baseline_byte_count, "count_byte", (data, 7)),
         ("immutable_byte_sum", baseline_usage, "total_usage", (data,)),
         ("conditional_integer_reduction", baseline_filtered, "filtered", (tokens,)),
