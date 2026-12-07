@@ -57,3 +57,15 @@ It checks exact O0 text preservation (with normalized line endings), AST
 parity and successful Python compilation. It also covers version-specific
 syntax and identifiers resembling REPY keywords. This is a regression gate,
 not a proof of compatibility with every possible program or mixed-syntax file.
+
+Native differential verification
+--------------------------------
+
+The native test suite also generates reproducible integer-expression
+programs and compares their outputs with ordinary Python, including large
+integers, negative inputs, booleans, floating-point inputs and iterators.
+Malformed intermediate representations are tested directly against the C
+validator. These tests run under the native sanitizer workflow as well as
+normal CI. Generated test programs are bounded and use a fixed grammar;
+this is differential regression coverage, not exhaustive fuzzing or a proof
+of native safety.
