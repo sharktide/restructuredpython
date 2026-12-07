@@ -137,41 +137,52 @@ def build_module(filename, output_dir, *, module=None, typed=False, python_only=
         raise FileExistsError(f"Output directory already exists: {destination}")
     if not destination.parent.is_dir():
         raise ValueError("Output directory parent must already exist")
+    with tempfile.TemporaryDirectory(prefix=".repy-aot-", dir=destination.parent) as temp:
+        staging = Path(temp)
+        output = staging / "output"
+        paths = _stage_module(source, module, parts, staging / "build", output,
+                              typed=typed, python_only=python_only,
+                              optimization=optimization, backend=backend)
+        _publish_directory(output, destination)
+    return [destination / path for path in paths]
+
+
+def _stage_module(source, module, parts, build, output, *, typed, python_only,
+                  optimization, backend):
+    """Build a module in a private, caller-owned staging tree."""
     generated = _generated_bytes(source, optimization)
     plan = None
     if backend == "c":
         from .direct_c import plan_direct_c
         plan = plan_direct_c(generated, module)
     relative = Path(*parts).with_suffix(".py")
-    with tempfile.TemporaryDirectory(prefix=".repy-aot-", dir=destination.parent) as temp:
-        staging = Path(temp)
-        output = staging / "output"
-        fallback = output / relative
-        fallback.parent.mkdir(parents=True)
-        published = plan.wrapper(generated) if plan is not None and not python_only else generated
-        compile(published, str(source), "exec")
-        fallback.write_bytes(published)
-        artifacts = [relative]
-        if not python_only:
-            build = staging / "build"
-            build.mkdir()
-            # Cython generates files from a separate source copy; do not
-            # publish generated C, object files or build metadata.
-            build_source = build / relative
-            build_source.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(fallback, build_source)
-            binary = (_build_direct_extension(plan, build, output) if plan is not None
-                      else _build_extension(module, build_source, build, output, typed))
-            artifacts.append(binary.relative_to(output))
-        # mkdir reserves the destination without replacing an existing directory.
-        # The build is complete before publication; directory copying is not atomic.
-        destination.mkdir()
-        try:
-            shutil.copytree(output, destination, dirs_exist_ok=True)
-        except BaseException:
-            shutil.rmtree(destination)
-            raise
-    return [destination / path for path in artifacts]
+    fallback = output / relative
+    fallback.parent.mkdir(parents=True, exist_ok=True)
+    published = plan.wrapper(generated) if plan is not None and not python_only else generated
+    compile(published, str(source), "exec")
+    if fallback.exists():
+        raise ValueError("AOT artifact name collision")
+    fallback.write_bytes(published)
+    artifacts = [relative]
+    if not python_only:
+        build.mkdir()
+        build_source = build / relative
+        build_source.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(fallback, build_source)
+        binary = (_build_direct_extension(plan, build, output) if plan is not None
+                  else _build_extension(module, build_source, build, output, typed))
+        artifacts.append(binary.relative_to(output))
+    return artifacts
+
+
+def _publish_directory(output, destination):
+    # Reserve without overwriting an existing directory. Copying is not atomic.
+    destination.mkdir()
+    try:
+        shutil.copytree(output, destination, dirs_exist_ok=True)
+    except BaseException:
+        shutil.rmtree(destination)
+        raise
 
 
 def build_modules(filenames, output_dir, *, typed=False, python_only=False,
@@ -179,6 +190,10 @@ def build_modules(filenames, output_dir, *, typed=False, python_only=False,
     """Build independent flat modules before publishing any output."""
     if type(filenames) not in (list, tuple) or not 1 <= len(filenames) <= 64:
         raise ValueError("Batch AOT accepts a list or tuple of 1–64 source paths")
+    if backend not in {"cython", "c"}:
+        raise ValueError("Unknown AOT backend")
+    if backend == "c" and typed:
+        raise ValueError("Direct C backend does not support --typed")
     sources = [Path(filename).resolve() for filename in filenames]
     names = set()
     for source in sources:
@@ -197,26 +212,21 @@ def build_modules(filenames, output_dir, *, typed=False, python_only=False,
         raise ValueError("Output directory parent must already exist")
 
     artifacts = []
-    with tempfile.TemporaryDirectory(prefix=".repy-aot-batch-", dir=destination.parent) as temp:
+    with tempfile.TemporaryDirectory(prefix=".repy-aot-", dir=destination.parent) as temp:
         staging = Path(temp)
         output = staging / "output"
         output.mkdir()
         occupied = set()
         for index, source in enumerate(sources):
-            paths = build_module(source, staging / str(index), typed=typed,
-                                 python_only=python_only, optimization=optimization, backend=backend)
+            paths = _stage_module(source, source.stem, [source.stem], staging / f"b{index}", output,
+                                  typed=typed, python_only=python_only,
+                                  optimization=optimization, backend=backend)
             for path in paths:
-                if path.name.casefold() in occupied or path.parent != staging / str(index):
+                if path.name.casefold() in occupied or path.parent != Path("."):
                     raise ValueError("Batch AOT artifact name collision or unexpected path")
                 occupied.add(path.name.casefold())
-                shutil.copyfile(path, output / path.name)
                 artifacts.append(path.name)
-        destination.mkdir()
-        try:
-            shutil.copytree(output, destination, dirs_exist_ok=True)
-        except BaseException:
-            shutil.rmtree(destination)
-            raise
+        _publish_directory(output, destination)
     return [destination / name for name in artifacts]
 
 

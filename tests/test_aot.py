@@ -220,7 +220,7 @@ if enabled:
             b"def f(x):\n    if x:\n        y = 1\n    return y+1\n",
             b"def f(x):\n    if x:\n        x = 2\n    return x+1\n",
             b"def f(x):\n    y = other(x)\n    return y+1\n",
-            b"def f(x):\n    while x:\n        x -= 1\n    return x+1\n",
+            b"def f(x):\n    while x:\n        x <<= 1\n    return x+1\n",
         ):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 plan_direct_c(invalid, "demo")
@@ -360,6 +360,49 @@ for fn in (demo.repeated,demo.changed,demo.branch):
                                 env={**os.environ, "REPY_PURE_PYTHON": "0"})
         self.assertEqual(result.returncode, 0, result.stderr)
 
+
+    @unittest.skipUnless(os.getenv("REPY_TEST_AOT") == "1", "AOT compiler CI only")
+    def test_direct_c_short_circuit_and_wide_products(self):
+        self.source.write_text(
+            "def choose(x,y):\n"
+            "    v = 0\n"
+            "    if (x != 0 and y//x > 1) or not y:\n"
+            "        v += 1\n"
+            "    return v+0\n"
+            "def loop(n):\n"
+            "    total = 0\n"
+            "    while n > 0 and n < 100:\n"
+            "        total += n\n        n -= 1\n"
+            "    return total+0\n"
+            "def product(x,y):\n    return x*y\n", encoding="utf-8")
+        dest = self.root / "direct-short"
+        build_module(self.source, dest, backend="c")
+        program = r"""
+import demo, importlib, sys
+native = importlib.import_module(next(n for n in sys.modules if n.startswith('_repy_c_')))
+for x,y in [(0,0),(0,2),(2,10),(-2,10),(2**90,3),(True,0),(2.5,10)]:
+    assert demo.choose(x,y) == demo.choose.__wrapped__(x,y)
+assert native.choose(0,0)==1
+assert native.choose(0,2)==0
+assert native.loop(10)==55
+assert native.loop(100)==0
+for n in (-5,0,1,99,100,2**80,True):
+    assert demo.loop(n)==demo.loop.__wrapped__(n)
+bounds = [-2**63,-2**63+1,-2**32,-2,-1,0,1,2,2**32,2**63-1]
+for x in bounds:
+    for y in bounds:
+        expected=x*y
+        actual=native.product(x,y)
+        if -2**63 <= expected < 2**63:
+            assert actual==expected
+        else:
+            assert actual is NotImplemented
+        assert demo.product(x,y)==expected
+"""
+        result = subprocess.run([sys.executable, "-c", program], cwd=dest,
+                                capture_output=True, text=True,
+                                env={**os.environ, "REPY_PURE_PYTHON": "0"})
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_batch_aot_preflight_and_publication(self):
         from restructuredpython.aot import build_modules

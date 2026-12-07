@@ -199,3 +199,28 @@ class OptimizerTests(unittest.TestCase):
         self.assertEqual(original["template"].interpolations[0].expression,
                          generated["template"].interpolations[0].expression)
         self.assertEqual(original["template"].values, generated["template"].values)
+
+
+    def test_private_name_mangling_does_not_change_local_propagation(self):
+        source = """
+class Example:
+    def f(self):
+        __value = 1
+        _Example__value = 2
+        return __value + 1
+    def g(self):
+        _Example__value = 4
+        __value = 7
+        return _Example__value * 2
+answer = 6 + 7
+"""
+        original, optimized = {}, {}
+        exec(source, original)
+        result = optimize_python(source, 3)
+        exec(result.source, optimized)
+        for name in ("f", "g"):
+            self.assertEqual(getattr(optimized["Example"](), name)(),
+                             getattr(original["Example"](), name)())
+        self.assertEqual(optimized["Example"]().f(), 3)
+        self.assertEqual(optimized["Example"]().g(), 14)
+        self.assertEqual(result.passes, {"literal_arithmetic": 1})
