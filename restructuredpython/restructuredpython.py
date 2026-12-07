@@ -290,7 +290,25 @@ def _output_path(source, output=None):
 def _generate(source, *, include_root=None, mode="classic", max_unroll=None, optimization=None, _header_cache=None):
     if source.suffix.lower() != ".repy":
         raise ValueError(f"Expected a .repy source file: {source}")
-    code = parse(_read_source(source), filename=source, mode=mode, include_root=include_root,
+    text = _read_source(source)
+    # Project builds already resolve settings and supply explicit validated
+    # O0 and unroll values. A successful CPython compile proves that ordinary
+    # Python wins over REPY syntax, just as the parser's AST probe does.
+    # Keep the normal pipeline for ambiguous REPY input and failed probes.
+    if (type(optimization) is int and optimization == 0 and type(max_unroll) is int
+            and include_root is not None and mode == "classic"
+            and not any(marker in text for marker in ("|>", "??", "<OPTIMIZE", "/*",
+                                                       "include ", "unless ", "const ", "constexpr "))):
+        root = Path(include_root).resolve()
+        if source.resolve().parent.is_relative_to(root):
+            validate_max_unroll(max_unroll)
+            try:
+                compiled = compile(text, str(source), "exec")
+            except (SyntaxError, ValueError):
+                pass
+            else:
+                return text, compiled
+    code = parse(text, filename=source, mode=mode, include_root=include_root,
                  max_unroll=max_unroll, optimization=optimization, _header_cache=_header_cache)
     compiled = compile(code, str(source), "exec")
     return code, compiled

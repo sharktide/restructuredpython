@@ -7,6 +7,7 @@ import timeit
 from unittest.mock import patch
 
 from restructuredpython import compile_project
+from restructuredpython.restructuredpython import _generate, parse
 
 
 def main():
@@ -35,6 +36,22 @@ def main():
         print(f"Individual tasks: {individual:.6f}s")
         print(f"Batched tasks: {batched:.6f}s")
         print(f"Project scheduling speedup: {individual/batched:.2f}x")
+
+        # Compare identical ordinary-Python input, excluding publication.
+        source = root / "ordinary.repy"
+        text = "\n".join(f"v{i} = {i} + 1" for i in range(25000)) + "\n"
+        source.write_text(text, encoding="utf-8")
+        def reference():
+            generated = parse(source.read_text(encoding="utf-8"), filename=source,
+                              include_root=root, max_unroll=128, optimization=0)
+            return generated, compile(generated, str(source), "exec")
+        def fast():
+            return _generate(source, include_root=root, max_unroll=128, optimization=0)
+        assert reference() == fast()
+        reference_time = statistics.median(timeit.repeat(reference, number=1, repeat=args.repeat))
+        fast_time = statistics.median(timeit.repeat(fast, number=1, repeat=args.repeat))
+        print(f"Ordinary Python validation: {reference_time:.6f}s -> {fast_time:.6f}s")
+        print(f"Ordinary Python speedup: {reference_time/fast_time:.2f}x")
 
 
 if __name__ == "__main__":
