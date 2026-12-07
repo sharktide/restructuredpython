@@ -16,6 +16,12 @@ syntax lowering and contextual decisions. Source-only builds retain equivalent
 reference scanners. The compiler benchmark reports full transpilation and the
 incremental benefit of the new scans; no application speedup is implied.
 
+Pipeline chains are assembled once from validated prefix/suffix fragments.
+Disjoint nested expressions are rewritten in a single output assembly pass,
+retaining the prior right-to-left diagnostic order. This avoids repeated
+copying of growing expressions. A report-only 5,000-stage rendering benchmark
+isolates assembly; it does not imply that CPython can parse 5,000 nested calls.
+
 Optimization levels
 -------------------
 

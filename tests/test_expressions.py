@@ -82,3 +82,31 @@ async def main():
     def test_multiline_coalesce_explicit_error(self):
         with self.assertRaisesRegex(SyntaxError, "single-line"):
             repy.parse("value = (a ??\n    1)\n")
+
+
+    def test_linear_pipeline_assembly_matches_iterative_reference(self):
+        from restructuredpython import parser
+        import random
+        rng = random.Random(76)
+        stages = ["f", "obj.method", "combine(?, '😀')", "combine('?', b=?)",
+                  "await call(?)", "factory('x')", "fn[0]"]
+        for _ in range(100):
+            parts = ["'你好'"] + rng.choices(stages, k=rng.randrange(1, 100))
+            expected = parts[0]
+            for stage in parts[1:]:
+                expected = parser._apply_pipeline(expected, stage)
+            self.assertEqual(parser._render_pipeline(parts), expected)
+        # This deliberately exercises source rendering only, not CPython's
+        # finite parser nesting limit for the generated expression.
+        parts = ["value"] + ["f"] * 5000
+        self.assertEqual(parser._render_pipeline(parts), "f(" * 5000 + "value" + ")" * 5000)
+
+    def test_disjoint_nested_expression_rewrites(self):
+        source = "a = None\nvalues = [" + ", ".join(
+            f'({i} |> str)' if i % 2 else f'(a ?? {i})' for i in range(180)
+        ) + "]\n"
+        ns = self.run_source(source)
+        self.assertEqual(ns["values"], [str(i) if i % 2 else i for i in range(180)])
+        # Retain right-to-left error ordering for disjoint nested groups.
+        with self.assertRaisesRegex(SyntaxError, "exactly one"):
+            self.run_source("result = [(a ??), (x |> f(?, ?))]")
