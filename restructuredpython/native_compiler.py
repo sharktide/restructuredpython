@@ -100,7 +100,8 @@ def _recognize_fused_fields(body, parameter):
 
 
 # Postfix IR: (opcode, operand) pairs. Only a bounded integer grammar.
-_EXPR_OPS = {ast.Add: 2, ast.Sub: 3, ast.Mult: 4}
+_EXPR_OPS = {ast.Add: 2, ast.Sub: 3, ast.Mult: 4, ast.FloorDiv: 6, ast.Mod: 7}
+_EXPR_COMPARE = {ast.Eq: 8, ast.NotEq: 9, ast.Lt: 10, ast.LtE: 11, ast.Gt: 12, ast.GtE: 13}
 _MAX_EXPR_INSTRUCTIONS = 32
 
 
@@ -117,6 +118,15 @@ def _integer_expression(node, item):
             if not emit(expr.left, depth+1) or not emit(expr.right, depth+1):
                 return False
             program.append((_EXPR_OPS[type(expr.op)], 0))
+        elif (isinstance(expr, ast.Compare) and len(expr.ops) == 1
+              and type(expr.ops[0]) in _EXPR_COMPARE):
+            if not emit(expr.left, depth+1) or not emit(expr.comparators[0], depth+1):
+                return False
+            program.append((_EXPR_COMPARE[type(expr.ops[0])], 0))
+        elif isinstance(expr, ast.IfExp):
+            if not all(emit(child, depth+1) for child in (expr.test, expr.body, expr.orelse)):
+                return False
+            program.append((14, 0))
         elif isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.USub):
             if not emit(expr.operand, depth+1):
                 return False
@@ -142,8 +152,10 @@ def valid_integer_program(program):
             seen_item = True
         elif op == 1 and -(2**31) <= arg < 2**31:
             depth += 1
-        elif op in (2, 3, 4) and arg == 0 and depth >= 2:
+        elif op in (2, 3, 4, *range(6, 14)) and arg == 0 and depth >= 2:
             depth -= 1
+        elif op == 14 and arg == 0 and depth >= 3:
+            depth -= 2
         elif op == 5 and arg == 0 and depth >= 1:
             pass
         else:
@@ -173,6 +185,17 @@ def recognize(fn):
                 and isinstance(ret, ast.Return)):
             accumulator, item = init.targets[0].id, loop.target.id
             update = loop.body[0]
+            # A single guarded accumulation is equivalent to adding zero on
+            # skipped iterations for exact integers. Preserve fallback otherwise.
+            if (isinstance(update, ast.If) and not update.orelse and len(update.body) == 1
+                    and isinstance(update.body[0], ast.AugAssign)
+                    and _name(update.body[0].target, accumulator)
+                    and isinstance(update.body[0].op, ast.Add)
+                    and len({accumulator, item, names[0]}) == 3 and _name(ret.value, accumulator)):
+                expression = ast.IfExp(test=update.test, body=update.body[0].value, orelse=ast.Constant(0))
+                program = _integer_expression(expression, item)
+                if program is not None:
+                    return ("sum_integer_expression", program)
             if (len({accumulator, item, names[0]}) == 3
                     and isinstance(update, ast.AugAssign) and _name(update.target, accumulator)
                     and isinstance(update.op, ast.Add) and _name(ret.value, accumulator)):

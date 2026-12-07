@@ -583,7 +583,7 @@ static PyObject *native_sum_integer_expression(PyObject *self, PyObject *args) {
         int overflow = 0;
         long long opcode = PyLong_AsLongLongAndOverflow(op, &overflow);
         if (PyErr_Occurred()) return NULL;
-        if (overflow || opcode < 0 || opcode > 5) Py_RETURN_NOTIMPLEMENTED;
+        if (overflow || opcode < 0 || opcode > 14) Py_RETURN_NOTIMPLEMENTED;
         long long operand = PyLong_AsLongLongAndOverflow(arg, &overflow);
         if (PyErr_Occurred()) return NULL;
         if (overflow || (opcode != 1 && operand != 0) ||
@@ -591,6 +591,9 @@ static PyObject *native_sum_integer_expression(PyObject *self, PyObject *args) {
         if (opcode < 2) {
             ++height;
             if (opcode == 0) seen_item = 1;
+        } else if (opcode == 14) {
+            if (height < 3) Py_RETURN_NOTIMPLEMENTED;
+            height -= 2;
         } else if (opcode == 5) {
             if (height < 1) Py_RETURN_NOTIMPLEMENTED;
         } else {
@@ -618,6 +621,9 @@ static PyObject *native_sum_integer_expression(PyObject *self, PyObject *args) {
             int op = ops[j];
             if (op < 2) {
                 stack[sp++] = op == 0 ? value : operands[j];
+            } else if (op == 14) {
+                long long no = stack[--sp], yes = stack[--sp];
+                stack[sp-1] = stack[sp-1] ? yes : no;
             } else if (op == 5) {
                 if (stack[sp-1] == LLONG_MIN) Py_RETURN_NOTIMPLEMENTED;
                 stack[sp-1] = -stack[sp-1];
@@ -627,6 +633,24 @@ static PyObject *native_sum_integer_expression(PyObject *self, PyObject *args) {
                     if (!checked_add(a, b, &result)) Py_RETURN_NOTIMPLEMENTED;
                 } else if (op == 3) {
                     if (!checked_sub(a, b, &result)) Py_RETURN_NOTIMPLEMENTED;
+                } else if (op == 6 || op == 7) {
+                    if (b == 0 || (a == LLONG_MIN && b == -1)) Py_RETURN_NOTIMPLEMENTED;
+                    long long quotient = a / b, remainder = a % b;
+                    /* C truncates toward zero, while Python floors. */
+                    if (remainder != 0 && ((remainder < 0) != (b < 0))) {
+                        --quotient;
+                        remainder += b;
+                    }
+                    result = op == 6 ? quotient : remainder;
+                } else if (op >= 8 && op <= 13) {
+                    switch (op) {
+                        case 8: result = a == b; break;
+                        case 9: result = a != b; break;
+                        case 10: result = a < b; break;
+                        case 11: result = a <= b; break;
+                        case 12: result = a > b; break;
+                        default: result = a >= b; break;
+                    }
                 } else {
                     /* A conservative 32-bit multiplicand guard makes the
                      * product fit signed 64-bit on all supported platforms. */

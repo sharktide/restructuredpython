@@ -10,6 +10,14 @@ import restructuredpython as repy
 
 REPY = """
 <OPTIMIZE native=True>
+def filtered(values):
+    total = 0
+    for x in values:
+        if x > 8000:
+            total += x // 3 + x % 3
+    return total
+
+<OPTIMIZE native=True>
 def weighted(values):
     total = 0
     for x in values:
@@ -108,6 +116,14 @@ def baseline_weighted(values):
     return total
 
 
+def baseline_filtered(values):
+    total = 0
+    for x in values:
+        if x > 8000:
+            total += x // 3 + x % 3
+    return total
+
+
 def workloads():
     rng = random.Random(42)
     messages = ["synthetic prompt 😀 你好 " * rng.randrange(1, 20) for _ in range(4096)]
@@ -117,6 +133,7 @@ def workloads():
     records = [{"role": "user", "content": text} for text in messages]
     usage = [{"prompt_tokens": value, "completion_tokens": value // 2} for value in tokens]
     return [
+        ("conditional_integer_reduction", baseline_filtered, "filtered", (tokens,)),
         ("integer_expression_reduction", baseline_weighted, "weighted", (tokens,)),
         ("fused_integer_record_reductions", baseline_fused_usage, "fused_usage", (usage,)),
         ("message_record_character_reduction", baseline_record_chars, "count_record_chars", (records,)),
