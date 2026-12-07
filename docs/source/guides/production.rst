@@ -69,3 +69,65 @@ validator. These tests run under the native sanitizer workflow as well as
 normal CI. Generated test programs are bounded and use a fixed grammar;
 this is differential regression coverage, not exhaustive fuzzing or a proof
 of native safety.
+
+
+A staged rollout for existing Python services
+---------------------------------------------
+
+Keep the original Python deployment working. Establish a baseline
+for representative synthetic and production-shaped inputs, including
+malformed input and exception behavior. Select a pure CPU-heavy
+helper first, not an authentication, quota or settlement path.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Stage
+     - Acceptance criteria
+   * - O0 and syntax-only migration
+     - Equivalent output, exceptions and dependency behavior.
+   * - Build optimizations
+     - Identical generated Python and repeatable check-only results.
+   * - Guarded native pilot
+     - Native and fallback differential tests; no precision loss.
+   * - Optional AOT deployment
+     - Verified import, matching ABI, tested fallback and rollback artifacts.
+   * - Service rollout
+     - Stable error rates, latency percentiles, memory and throughput.
+
+Separate compile-time benchmarks from service performance. For a
+network-bound inference gateway, optimize CPU-heavy parsing or
+aggregation only after profiling; network latency may dominate.
+Never infer token usage from character counts or replace financial
+accounting with an approximate kernel.
+
+Build and rollback example
+--------------------------
+
+.. code-block:: shell
+
+   repy repyconfig.toml --check -O0
+   repy-inspect kernels.py --direct-c
+   repy-aot kernels.py --backend c --output-dir build-kernels
+
+Pin the reviewed compiler revision, build dependencies, Python ABI
+and platform. Test the generated module and companion together.
+Keep original source and a verified Python-only deployment artifact.
+Use REPY_PURE_PYTHON=1 before process startup for guarded REPY
+native fallback testing. It does not undo AST rewriting or prevent
+importing a compiled Cython module. Roll back by redeploying the
+known-good artifact rather than editing a live build tree.
+
+Operational checklist
+---------------------
+
+* Keep compiler/toolchain work in a trusted build environment.
+* Use representative correctness tests, including unsupported types,
+  integer overflow, custom objects, malformed records and exceptions.
+* Measure CPU and wall time, memory, request throughput and tail latency.
+* Preserve authorization, rate limits, billing and audit controls.
+* Test worker cancellation and shutdown for asynchronous workloads.
+* Keep a reproducible fallback and release rollback procedure.
+
+See :doc:`security`, :doc:`performance` and
+:doc:`../reference/compatibility` for specific contracts.

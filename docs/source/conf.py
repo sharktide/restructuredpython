@@ -1,7 +1,9 @@
 """Sphinx configuration."""
 from pathlib import Path
 import tomllib
-from pygments.lexers import TextLexer
+from pygments.lexer import inherit, bygroups
+from pygments.lexers import PythonLexer
+from pygments.token import Comment, Keyword, Operator, Text
 from sphinx.highlighting import lexers
 
 project = "reStructuredPython"
@@ -20,4 +22,25 @@ html_theme_options = {
     "source_branch": "main",
     "source_directory": "docs/source/",
 }
-lexers["repy"] = TextLexer()
+class RepyLexer(PythonLexer):
+    """Documentation-only lexical highlighting; the compiler is authoritative."""
+
+    name = "reStructuredPython"
+    aliases = ["repy"]
+    filenames = ["*.repy", "*.cdata"]
+    tokens = {
+        "root": [
+            (r"^[ \t]*/\*(?s:.*?)\*/", Comment.Multiline),
+            (r"^[ \t]*<OPTIMIZE\b[^>\n]*>", Comment.Preproc),
+            (r"^([ \t]*)(const|constexpr)(?=[ \t]+[^\W\d]\w*[ \t]*(?:=|\())",
+             bygroups(Text, Keyword.Declaration)),
+            (r"^([ \t]*)(include)(?=[ \t]+['\"])", bygroups(Text, Keyword)),
+            (r"^([ \t]*)(unless|until)(?=[ \t]+\S.*[:{][ \t]*(?:#.*)?$)",
+             bygroups(Text, Keyword)),
+            (r"\?\?=|\?\?|\|>|\?", Operator),
+            inherit,
+        ],
+    }
+
+
+lexers["repy"] = RepyLexer()
