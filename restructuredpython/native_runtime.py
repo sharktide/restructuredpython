@@ -44,9 +44,17 @@ def native_function(kernel, field=None):
         @functools.wraps(function)
         def call(*args, **kwargs):
             if (kwargs or args.__len__() != arity or sys.gettrace() is not None
-                    or sys.getprofile() is not None
-                    or (_MONITORING is not None and any(_MONITORING.get_tool(i) is not None for i in range(6)))):
+                    or sys.getprofile() is not None):
                 return function(*args, **kwargs)
+            if _MONITORING is not None:
+                # All six slots are checked on every call. Avoid a generator,
+                # repeated attribute lookups and the range iterator on the
+                # common unmonitored path; never cache tool registration.
+                get_tool = _MONITORING.get_tool
+                if (get_tool(0) is not None or get_tool(1) is not None
+                        or get_tool(2) is not None or get_tool(3) is not None
+                        or get_tool(4) is not None or get_tool(5) is not None):
+                    return function(*args, **kwargs)
             # Do not bypass a global or custom builtins override of len.
             if kernel in {"sum_lengths", "sum_field_lengths"} and (_LEN is None or function.__globals__.get(
                     "len", function.__builtins__.get("len")) is not _LEN):
