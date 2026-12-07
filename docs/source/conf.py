@@ -13,29 +13,21 @@ root = Path(__file__).resolve().parents[2]
 release = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
 extensions = ["myst_parser"]
 exclude_patterns = []
-html_theme = "furo"
+html_theme = "shibuya"
 html_favicon = "_static/icon.png"
 html_static_path = ["_static"]
 html_title = "reStructuredPython"
-html_css_files = ["repy-docs.css"]
 html_theme_options = {
-    "sidebar_hide_name": False,
-    "navigation_with_keys": True,
-    "light_css_variables": {
-        "color-brand-primary": "#345cc4",
-        "color-brand-content": "#345cc4",
-    },
-    "dark_css_variables": {
-        "color-brand-primary": "#9cb5ff",
-        "color-brand-content": "#9cb5ff",
-    },
+    "accent_color": "blue",
+    "github_url": "https://github.com/sharktide/restructuredpython",
+    "globaltoc_expand_depth": 1,
+    "toctree_maxdepth": 4,
+    "nav_links": [
+        {"title": "Language", "url": "reference/Syntax_Guide"},
+        {"title": "CLI", "url": "reference/cli"},
+        {"title": "API", "url": "reference/Exposed_APIs/index"},
+    ],
 }
-
-html_theme_options.update({
-    "source_repository": "https://github.com/sharktide/restructuredpython/",
-    "source_branch": "main",
-    "source_directory": "docs/source/",
-})
 
 
 class RepyLexer(PythonLexer):
