@@ -52,6 +52,12 @@ nested expressions and other forms retain the authoritative CPython tokenizer.
 The same source masks and literal end offsets are retained, and the benchmark
 isolates the effect of the restricted native fast path.
 
+Large tuple-unpacking `for` targets use one word-boundary scan instead of
+repeated regular expression searches over growing prefixes. Pipeline placeholder
+lookup uses bounded string searches instead of allocating a list of every
+placeholder. Nested-only rewrites skip the outer separator pass when no
+operators remain. The report-only benchmark isolates the target filter.
+
 Optimization levels
 -------------------
 

@@ -5,6 +5,7 @@ Run after installing a native build:
 No absolute performance threshold: machine and Python version affect results.
 """
 import argparse
+import re
 import statistics
 import timeit
 from unittest.mock import patch
@@ -95,6 +96,14 @@ def main():
     iterative_time = median_seconds(iterative, args.repeat)
     linear_time = median_seconds(lambda: parser._render_pipeline(stages), args.repeat)
 
+    mask = "for " + ",".join(f"x{i}" for i in range(5000)) + " in values |> tuple"
+    separators = [i for i, ch in enumerate(mask) if ch == ","]
+    def prefix_scan():
+        return [i for i in separators if mask[i] != "," or re.search(r"\bin\b", mask[:i])]
+    assert prefix_scan() == parser._filter_for_separators(mask, separators)
+    prefix_time = median_seconds(prefix_scan, args.repeat)
+    filter_time = median_seconds(lambda: parser._filter_for_separators(mask, separators), args.repeat)
+
     print(f"Input: {len(lines):,} lines; {len(code.encode('utf-8')):,} UTF-8 bytes")
     print(f"{'Operation':<24} {'Python (s)':>12} {'C (s)':>12} {'Speedup':>10}")
     for label, reference_time, native_time in (
@@ -104,6 +113,7 @@ def main():
         ("Pipeline rendering", iterative_time, linear_time),
         ("Native format prefixes", old_prefix_compile, old_batch_compile),
         ("Native batch lexer", old_batch_compile, native_compile),
+        ("For-target separators", prefix_time, filter_time),
         ("Simple formatted literals", old_literal_compile, native_compile),
     ):
         print(f"{label:<24} {reference_time:>12.6f} {native_time:>12.6f} "
