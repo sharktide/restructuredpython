@@ -6,6 +6,7 @@ functions are eligible; unsupported patterns raise a useful compile error.
 import ast
 import hashlib
 import unicodedata
+from .generated_names import numbered_marker
 
 
 
@@ -25,11 +26,7 @@ def native_marker(source):
 
 
 def _unique(source):
-    normalized = unicodedata.normalize("NFKC", source)
-    index = 0
-    while f"_repy_native_marker_{index}" in normalized:
-        index += 1
-    return f"_repy_native_marker_{index}"
+    return numbered_marker(source, "_repy_native_marker_")
 
 
 def _name(node, value):

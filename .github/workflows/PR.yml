@@ -36,6 +36,9 @@ jobs:
       - name: Benchmark compiler (report only)
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
         run: python benchmarks/compiler.py --blocks 5000 --repeat 5
+      - name: Benchmark generated names (report only)
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
+        run: python benchmarks/markers.py
       - name: Benchmark project scheduler (report only)
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
         run: python benchmarks/project.py --files 1000 --workers 4 --repeat 3
