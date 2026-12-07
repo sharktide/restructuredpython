@@ -79,13 +79,7 @@ static int quote_at(int kind, const void *data, Py_ssize_t n,
     return 1;
 }
 
-static PyObject *native_lex_line(PyObject *self, PyObject *args) {
-    (void)self;
-    PyObject *line;
-    PyObject *state = Py_None;
-    if (!PyArg_ParseTuple(args, "U|O:lex_line", &line, &state)) {
-        return NULL;
-    }
+static PyObject *lex_line_impl(PyObject *line, PyObject *state) {
     Py_ssize_t n = PyUnicode_GetLength(line);
     if (n < 0) {
         return NULL;
@@ -190,6 +184,16 @@ static PyObject *native_lex_line(PyObject *self, PyObject *args) {
 error:
     PyMem_Free(mask);
     return NULL;
+}
+
+static PyObject *native_lex_line(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *line;
+    PyObject *state = Py_None;
+    if (!PyArg_ParseTuple(args, "U|O:lex_line", &line, &state)) {
+        return NULL;
+    }
+    return lex_line_impl(line, state);
 }
 
 static PyObject *native_depth_after(PyObject *self, PyObject *args) {
@@ -1175,11 +1179,7 @@ static int raw_letter(Py_UCS4 ch) {
  * and, optionally, the corresponding template-string prefix. The masked
  * segment must contain the same prefix outside comments and literals.
  * Only prefix discovery is native; CPython tokenizes the actual literal. */
-static PyObject *native_formatted_start(PyObject *self, PyObject *args) {
-    (void)self;
-    PyObject *segment, *mask;
-    int allow_template;
-    if (!PyArg_ParseTuple(args, "UUp:formatted_start", &segment, &mask, &allow_template)) return NULL;
+static PyObject *formatted_start_impl(PyObject *segment, PyObject *mask, int allow_template) {
     Py_ssize_t n = PyUnicode_GET_LENGTH(segment);
     if (PyUnicode_GET_LENGTH(mask) != n) {
         PyErr_SetString(PyExc_ValueError, "segment and mask lengths must match");
@@ -1216,7 +1216,75 @@ static PyObject *native_formatted_start(PyObject *self, PyObject *args) {
     Py_RETURN_NONE;
 }
 
+static PyObject *native_formatted_start(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *segment, *mask;
+    int allow_template;
+    if (!PyArg_ParseTuple(args, "UUp:formatted_start", &segment, &mask, &allow_template)) return NULL;
+    return formatted_start_impl(segment, mask, allow_template);
+}
+
+/* Process independent complete lines in bounded batches. Stop BEFORE a
+ * line requiring stateful handling; the Python caller owns that state.
+ * Exact list/str inputs, no callbacks or GIL release during borrowed reads. */
+static PyObject *native_lex_batch(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *lines;
+    Py_ssize_t start;
+    int formatted, templates;
+    if (!PyArg_ParseTuple(args, "Onpp:lex_batch", &lines, &start, &formatted, &templates)) return NULL;
+    if (!PyList_CheckExact(lines) || start < 0 || start > PyList_GET_SIZE(lines)) {
+        PyErr_SetString(PyExc_ValueError, "expected exact line list and valid start");
+        return NULL;
+    }
+    PyObject *result = PyList_New(0);
+    if (!result) return NULL;
+    Py_ssize_t count = PyList_GET_SIZE(lines) - start;
+    if (count > 128) count = 128;
+    for (Py_ssize_t j = 0; j < count; ++j) {
+        PyObject *line = PyList_GET_ITEM(lines, start + j);
+        if (!PyUnicode_CheckExact(line)) break;
+        Py_ssize_t n = PyUnicode_GET_LENGTH(line), i = 0;
+        int kind = PyUnicode_KIND(line);
+        const void *data = PyUnicode_DATA(line);
+        while (i < n && Py_UNICODE_ISSPACE(PyUnicode_READ(kind, data, i))) ++i;
+        if (n-i >= 2 && PyUnicode_READ(kind, data, i) == '/' &&
+                        PyUnicode_READ(kind, data, i+1) == '*') break;
+        PyObject *scan = lex_line_impl(line, Py_None);
+        if (!scan) goto error;
+        PyObject *mask = PyTuple_GET_ITEM(scan, 0);
+        if (PyTuple_GET_ITEM(scan, 1) != Py_None) {
+            Py_DECREF(scan);
+            break;
+        }
+        if (formatted) {
+            PyObject *candidate = formatted_start_impl(line, mask, templates);
+            if (!candidate) {
+                Py_DECREF(scan);
+                goto error;
+            }
+            int special = candidate != Py_None;
+            Py_DECREF(candidate);
+            if (special) {
+                Py_DECREF(scan);
+                break;
+            }
+        }
+        PyObject *item = PyTuple_Pack(4, line, mask, PyTuple_GET_ITEM(scan, 2), Py_False);
+        Py_DECREF(scan);
+        if (!item) goto error;
+        int status = PyList_Append(result, item);
+        Py_DECREF(item);
+        if (status < 0) goto error;
+    }
+    return result;
+error:
+    Py_DECREF(result);
+    return NULL;
+}
+
 static PyMethodDef methods[] = {
+    {"lex_batch", native_lex_batch, METH_VARARGS, "Scan up to 128 independent complete lines."},
     {"formatted_start", native_formatted_start, METH_VARARGS, "Find the first visible formatted-string prefix."},
     {"group_bounds", native_group_bounds, METH_O, "Locate outer balanced groups."},
     {"expression_separators", native_expression_separators, METH_O, "Locate top-level expression separators."},
