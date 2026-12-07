@@ -290,7 +290,25 @@ def _output_path(source, output=None):
 def _generate(source, *, include_root=None, mode="classic", max_unroll=None, optimization=None, _header_cache=None):
     if source.suffix.lower() != ".repy":
         raise ValueError(f"Expected a .repy source file: {source}")
-    code = parse(_read_source(source), filename=source, mode=mode, include_root=include_root,
+    text = _read_source(source)
+    # Project builds already resolve settings and supply explicit validated
+    # O0 and unroll values. A successful CPython compile proves that ordinary
+    # Python wins over REPY syntax, just as the parser's AST probe does.
+    # Keep the normal pipeline for ambiguous REPY input and failed probes.
+    if (type(optimization) is int and optimization == 0 and type(max_unroll) is int
+            and include_root is not None and mode == "classic"
+            and not any(marker in text for marker in ("|>", "??", "<OPTIMIZE", "/*",
+                                                       "include ", "unless ", "const ", "constexpr "))):
+        root = Path(include_root).resolve()
+        if source.resolve().parent.is_relative_to(root):
+            validate_max_unroll(max_unroll)
+            try:
+                compiled = compile(text, str(source), "exec")
+            except (SyntaxError, ValueError):
+                pass
+            else:
+                return text, compiled
+    code = parse(text, filename=source, mode=mode, include_root=include_root,
                  max_unroll=max_unroll, optimization=optimization, _header_cache=_header_cache)
     compiled = compile(code, str(source), "exec")
     return code, compiled
@@ -403,9 +421,12 @@ def _project_chunksize(task_count, workers):
 
 
 def _compile_project_source(task, cache=None):
-    source, root, max_unroll, optimization = task
-    return _generate(source, include_root=root, max_unroll=max_unroll,
-                     optimization=optimization, _header_cache=cache)[0]
+    source, root, max_unroll, optimization, check = task
+    generated, _ = _generate(source, include_root=root, max_unroll=max_unroll,
+                             optimization=optimization, _header_cache=cache)
+    # Validation still compiles the full source to catch scope errors.
+    # Check-only workers need not serialize or retain generated text.
+    return None if check else generated
 
 
 _worker_cache = None
@@ -472,7 +493,7 @@ def compile_project(filename, *, mode=None, check=False, max_unroll=None,
         seen[key] = source
         pairs.append((source, target))
     # Compile each source once and stage every result before replacing any output.
-    tasks = [(source, root, max_unroll, optimization) for source, _ in pairs]
+    tasks = [(source, root, max_unroll, optimization, check) for source, _ in pairs]
     if workers > 1 and len(tasks) > 1:
         # Spawn avoids inheriting arbitrary parent process state through fork.
         # Workers only transpile/validate, and never publish generated files.
@@ -484,12 +505,12 @@ def compile_project(filename, *, mode=None, check=False, max_unroll=None,
     else:
         cache = _HeaderCache() if cache_headers else None
         generated = [_compile_project_source(task, cache) for task in tasks]
-    outputs = [(target, code) for (_, target), code in zip(pairs, generated)]
     if not check:
-        _write_outputs(outputs, incremental=incremental)
+        _write_outputs([(target, code) for (_, target), code in zip(pairs, generated)],
+                       incremental=incremental)
     cwd = Path.cwd().resolve()
     return [target.relative_to(cwd) if target.is_relative_to(cwd) else target
-            for target, _ in outputs]
+            for _, target in pairs]
 
 
 def _prepare_run(filename, max_unroll=None, optimization=None):
