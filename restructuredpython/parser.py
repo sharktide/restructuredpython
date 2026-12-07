@@ -296,7 +296,9 @@ def _lex_source_line(lines, row, quote, literal_end):
         parts.append(mask[:candidate])
         # Mask the entire formatted literal, including its prefix. Continue
         # scanning ordinary code after the matching closing quote.
-        literal_end = _literal_end(lines, row, start)
+        fast_end = (_simple_literal_end(line, start, _TSTRING_START is not None)
+                    if _simple_literal_end is not None else None)
+        literal_end = (row, fast_end) if fast_end is not None else _literal_end(lines, row, start)
         offset = start
 
 
@@ -407,6 +409,7 @@ else:
 
 NATIVE_AVAILABLE = _native is not None
 _lex_batch = _native.lex_batch if NATIVE_AVAILABLE else None
+_simple_literal_end = _native.simple_literal_end if NATIVE_AVAILABLE else None
 _lex_line = _native.lex_line if NATIVE_AVAILABLE else _lex_line_python
 _formatted_start = _native.formatted_start if NATIVE_AVAILABLE else _formatted_start_python
 _depth_after = _native.depth_after if NATIVE_AVAILABLE else _depth_after_python

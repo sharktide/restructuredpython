@@ -40,6 +40,13 @@ and resumes through the existing stateful Python path. The bounded batch
 retains identical code-point masks, comment offsets and line order. The
 benchmark isolates batch dispatch from the pre-existing native scanner.
 
+Simple single-line ASCII f-strings and template strings with only plain
+text and identifier replacement fields can bypass tokenizer setup in native
+builds. Escapes, non-ASCII content, triple quotes, format specs, conversions,
+nested expressions and other forms retain the authoritative CPython tokenizer.
+The same source masks and literal end offsets are retained, and the benchmark
+isolates the effect of the restricted native fast path.
+
 Optimization levels
 -------------------
 

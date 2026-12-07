@@ -49,6 +49,10 @@ def main():
     )
     native_compile = median_seconds(lambda: parser.parse_repython(code), args.repeat)
 
+    with patch.object(parser, "_simple_literal_end", None):
+        assert parser.parse_repython(code) == native
+        old_literal_compile = median_seconds(lambda: parser.parse_repython(code), args.repeat)
+
     with patch.object(parser, "_lex_batch", None):
         assert parser.parse_repython(code) == native
         old_batch_compile = median_seconds(lambda: parser.parse_repython(code), args.repeat)
@@ -69,7 +73,8 @@ def main():
                         _group_bounds=parser._group_bounds_python,
                         _expression_separators=parser._expression_separators_python,
                         _coalesce_positions=parser._coalesce_positions_python,
-                        _formatted_start=parser._formatted_start_python, _lex_batch=None):
+                        _formatted_start=parser._formatted_start_python, _lex_batch=None,
+                        _simple_literal_end=None):
         reference = parser.parse_repython(code)
         if native != reference:
             raise AssertionError("native and Python outputs differ")
@@ -99,6 +104,7 @@ def main():
         ("Pipeline rendering", iterative_time, linear_time),
         ("Native format prefixes", old_prefix_compile, old_batch_compile),
         ("Native batch lexer", old_batch_compile, native_compile),
+        ("Simple formatted literals", old_literal_compile, native_compile),
     ):
         print(f"{label:<24} {reference_time:>12.6f} {native_time:>12.6f} "
               f"{reference_time / native_time:>9.2f}x")

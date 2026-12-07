@@ -93,6 +93,36 @@ class NativeParityTests(unittest.TestCase):
             with self.assertRaises(TypeError):
                 native(42)
 
+    def test_simple_formatted_literal_end(self):
+        native = parser._native.simple_literal_end
+        rng = random.Random(47)
+        for prefix in ("f", "F", "fr", "RF", "t", "Tr", "rT"):
+            for quote in ("'", '"'):
+                for _ in range(100):
+                    content = "".join(rng.choices(
+                        ["plain ", "{name}", "{_x2}", "123", "!", ":", ""], k=12))
+                    literal = prefix + quote + content + quote
+                    line = "value = " + literal + " |> str"
+                    end = native(line, 8, True)
+                    self.assertEqual(end, 8 + len(literal))
+                    if parser._FSTRING_START is not None and (
+                            prefix.lower().find("t") < 0 or parser._TSTRING_START is not None):
+                        self.assertEqual(parser._literal_end([line], 0, 8), (0, end))
+        for value in ("f'{x+1}'", "f'{x!r}'", "f'{x:03}'", "f'{x=}'",
+                      "f'{{x}}'", "f'{}'", "f'{x'", "f'}'", "f'\\n'", "f'😀'",
+                      "f'''abc'''", "f'abc", "f'\x00'", "f'{é}'", "f'{ x }'"):
+            self.assertIsNone(native(value, 0, True), value)
+        self.assertIsNone(native("t'{name}'", 0, False))
+        with self.assertRaises(ValueError):
+            native("f'x'", -1, False)
+
+    def test_formatted_fast_path_matches_stateful_tokenizer(self):
+        source = 'if True {\n    x = 3\n    a = f"hello {x}" |> str.upper\n    b = f"{x+1:03}" |> str\n    c = f"{{hello}}" |> str\n}\n'
+        expected = parser.parse_repython(source)
+        with patch.object(parser, "_simple_literal_end", None):
+            self.assertEqual(parser.parse_repython(source), expected)
+        compile(expected, "<formatted parity>", "exec")
+
     def test_batch_stops_at_stateful_lines(self):
         from unittest.mock import patch
         fixtures = [
@@ -136,7 +166,7 @@ class NativeParityTests(unittest.TestCase):
                             _expression_separators=parser._expression_separators_python,
                             _coalesce_positions=parser._coalesce_positions_python,
                             _formatted_start=parser._formatted_start_python,
-                            _lex_batch=None):
+                            _lex_batch=None, _simple_literal_end=None):
             expected = parser.parse_repython(code)
         self.assertEqual(actual, expected)
         compile(actual, "<native-parity>", "exec")
