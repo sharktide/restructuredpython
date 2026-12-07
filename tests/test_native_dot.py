@@ -57,7 +57,7 @@ class NativeDotTests(unittest.TestCase):
         self.assertEqual(_native.dot_ints([1,2,3], [4,5], zip), 14)
         self.assertIs(_native.dot_ints([1], [2], lambda a,b: []), NotImplemented)
         self.assertIs(_native.dot_ints([True], [2], zip), NotImplemented)
-        self.assertIs(_native.dot_ints([2**31], [1], zip), NotImplemented)
+        self.assertEqual(_native.dot_ints([2**31], [1], zip), 2**31)
         self.assertIs(_native.dot_ints([-2**31]*2, [-2**31]*2, zip), NotImplemented)
 
     def test_reject_strict_or_shadowed_zip(self):

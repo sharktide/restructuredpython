@@ -750,6 +750,25 @@ static int checked_sub(long long a, long long b, long long *out) {
     return 1;
 }
 
+/* Keep the inexpensive small-operand path. For larger exact integers,
+ * use sign-aware division bounds before performing signed multiplication.
+ * In particular, never divide LLONG_MIN by -1 or negate LLONG_MIN. */
+static int checked_mul(long long a, long long b, long long *out) {
+    if (a >= -2147483648LL && a <= 2147483647LL &&
+        b >= -2147483648LL && b <= 2147483647LL) {
+        *out = a * b;
+        return 1;
+    }
+    if (a > 0) {
+        if (b > LLONG_MAX / a || b < LLONG_MIN / a) return 0;
+    } else if (a < 0) {
+        if ((b > 0 && a < LLONG_MIN / b) ||
+            (b < 0 && a < LLONG_MAX / b)) return 0;
+    }
+    *out = a * b;
+    return 1;
+}
+
 static PyObject *native_integer_expression(PyObject *args, int mode) {
     PyObject *values, *program;
     if (!PyArg_ParseTuple(args, "OO:sum_integer_expression", &values, &program)) return NULL;
@@ -840,11 +859,7 @@ static PyObject *native_integer_expression(PyObject *args, int mode) {
                         default: result = a >= b; break;
                     }
                 } else {
-                    /* A conservative 32-bit multiplicand guard makes the
-                     * product fit signed 64-bit on all supported platforms. */
-                    if (a < -2147483648LL || a > 2147483647LL ||
-                        b < -2147483648LL || b > 2147483647LL) goto fallback;
-                    result = a * b;
+                    if (!checked_mul(a, b, &result)) goto fallback;
                 }
                 stack[sp-1] = result;
             }
@@ -987,11 +1002,12 @@ static PyObject *native_dot_ints(PyObject *self, PyObject *args) {
         int overflow = 0;
         long long left = PyLong_AsLongLongAndOverflow(x, &overflow);
         if (PyErr_Occurred()) return NULL;
-        if (overflow || left < -2147483648LL || left > 2147483647LL) Py_RETURN_NOTIMPLEMENTED;
+        if (overflow) Py_RETURN_NOTIMPLEMENTED;
         long long right = PyLong_AsLongLongAndOverflow(y, &overflow);
         if (PyErr_Occurred()) return NULL;
-        if (overflow || right < -2147483648LL || right > 2147483647LL) Py_RETURN_NOTIMPLEMENTED;
-        long long product = left * right;
+        if (overflow) Py_RETURN_NOTIMPLEMENTED;
+        long long product;
+        if (!checked_mul(left, right, &product)) Py_RETURN_NOTIMPLEMENTED;
         if ((product > 0 && total > LLONG_MAX - product) ||
             (product < 0 && total < LLONG_MIN - product)) Py_RETURN_NOTIMPLEMENTED;
         total += product;
