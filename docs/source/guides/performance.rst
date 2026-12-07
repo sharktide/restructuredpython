@@ -34,6 +34,11 @@ corresponding directive is used, and skips unrelated diagnostic dispatch.
 Source-map line counts avoid constructing temporary lists of all lines.
 These fast paths retain the ordinary Python passthrough and existing errors.
 
+A successful Python grammar check during include discovery is reused by the
+lowering stage. The public compiler resolves the source path/root and normalizes
+newlines once per top-level parse; public include splitting, root confinement,
+mode validation and source-map provenance remain intact.
+
 Optimization levels
 -------------------
 

@@ -27,7 +27,7 @@ import tomllib
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
-from .parser import parse_repython, split_includes
+from .parser import parse_repython, _parse_repython, _split_includes_details
 from .optimizer import optimize_python, validate_optimization
 from .native_compiler import validate_native_bindings
 from .unroll import DEFAULT_MAX_UNROLL, validate_max_unroll
@@ -141,10 +141,12 @@ def _expand_header(path, mode, stack, seen, root, max_unroll, origins=None, cach
         return ""
     if len(stack) >= _MAX_INCLUDE_DEPTH:
         raise SyntaxError(f"Maximum include depth ({_MAX_INCLUDE_DEPTH}) exceeded")
-    headers, body = _process_includes(_read_source(path), path.parent, mode,
+    headers, body, known_python = _process_includes(_read_source(path), path.parent, mode,
                                       (*stack, path), seen, root, max_unroll, origins, cache)
     seen.add(path)
-    if cache is not None and origins is None:
+    if known_python:
+        generated = _mapped_body(body, mode, max_unroll, path, root, origins, known_python=True)
+    elif cache is not None and origins is None:
         generated = cache.transpile(body, mode, max_unroll)
     else:
         generated = _mapped_body(body, mode, max_unroll, path, root, origins)
@@ -152,12 +154,12 @@ def _expand_header(path, mode, stack, seen, root, max_unroll, origins=None, cach
 
 
 def _process_includes(code, directory, mode, stack, seen, root, max_unroll, origins=None, cache=None):
-    includes, body = split_includes(code)
+    includes, body, known_python = _split_includes_details(code)
     headers = []
     for name in includes:
         path = _resolve_header(name, directory, root)
         headers.append(_expand_header(path, mode, stack, seen, root, max_unroll, origins, cache))
-    return "".join(headers), body
+    return "".join(headers), body, known_python
 
 
 def compile_header_file(header_filename, mode="classic", *, max_unroll=None, optimization=None):
@@ -184,15 +186,18 @@ def process_includes(code, input_file=".", mode="classic", *, include_root=None,
     root = Path(include_root).resolve() if include_root is not None else _source_root(directory)
     if not directory.is_relative_to(root):
         raise ValueError(f"Source is outside the include root: {directory}")
-    return _process_includes(code, directory, mode, stack, set(), root,
-                             _configured_unroll(root, max_unroll), _origins, _header_cache)
+    headers, body, _ = _process_includes(code, directory, mode, stack, set(), root,
+                                         _configured_unroll(root, max_unroll), _origins, _header_cache)
+    return headers, body
 
 
-def _mapped_body(body, mode, max_unroll, path, root, origins):
+def _mapped_body(body, mode, max_unroll, path, root, origins, *, known_python=False):
+    lower = _parse_repython if known_python else parse_repython
+    options = {"known_python": True} if known_python else {}
     if origins is None:
-        return parse_repython(body, mode, max_unroll=max_unroll)
+        return lower(body, mode, max_unroll=max_unroll, **options)
     lines = []
-    result = parse_repython(body, mode, max_unroll=max_unroll, _line_origins=lines)
+    result = lower(body, mode, max_unroll=max_unroll, _line_origins=lines, **options)
     builtin_root = PREDEFINED_HEADERS_DIR.resolve()
     if path is None:
         name = '<input>'
@@ -209,18 +214,25 @@ def _mapped_body(body, mode, max_unroll, path, root, origins):
 def parse(source_code, *, filename=".", mode="classic", include_root=None,
           max_unroll=None, optimization=None, _origins=None, _header_cache=None):
     """Transpile text without executing it; includes are confined to the source root."""
-    directory = Path.cwd().resolve() if str(filename) == "." else Path(filename).resolve().parent
+    if not isinstance(source_code, str):
+        raise TypeError("source code must be a string")
+    path = None if str(filename) == "." else Path(filename).resolve()
+    directory = Path.cwd().resolve() if path is None else path.parent
     root = Path(include_root).resolve() if include_root is not None else _source_root(directory)
     max_unroll = _configured_unroll(root, max_unroll)
-    headers, body = process_includes(source_code, filename, mode, include_root=root,
-                                    max_unroll=max_unroll, _origins=_origins, _header_cache=_header_cache)
-    path = None if str(filename) == '.' else Path(filename).resolve()
-    generated = headers + _mapped_body(body, mode, max_unroll, path, root, _origins)
+    if not directory.is_relative_to(root):
+        raise ValueError(f"Source is outside the include root: {directory}")
+    normalized = source_code.replace("\r\n", "\n").replace("\r", "\n")
+    stack = () if path is None else (path,)
+    headers, body, known_python = _process_includes(normalized, directory, mode, stack, set(),
+                                                     root, max_unroll, _origins, _header_cache)
+    generated = headers + _mapped_body(body, mode, max_unroll, path, root, _origins,
+                                       known_python=known_python)
     # Plain Python must not be subject to compiler-internal name reservations.
-    if generated != source_code.replace("\r\n", "\n").replace("\r", "\n"):
+    if generated != normalized:
         generated = validate_native_bindings(generated)
     result = optimize_python(generated, _configured_optimization(root, optimization)).source
-    if _origins is not None and (result != generated or len(_origins) != len(result.split('\n'))):
+    if _origins is not None and (result != generated or len(_origins) != (result.count('\n') + 1)):
         _origins[:] = [None] * len(result.split('\n'))
     return result
 

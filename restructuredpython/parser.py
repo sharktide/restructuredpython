@@ -336,8 +336,16 @@ def _source_lines(code):
 
 def split_includes(code):
     """Separate real include directives from strings and comments."""
-    if "include" not in code or _is_python(code):
-        return [], code
+    includes, body, _ = _split_includes_details(code)
+    return includes, body
+
+
+def _split_includes_details(code):
+    """Also report whether this exact source was already accepted by ast.parse."""
+    if "include" not in code:
+        return [], code, False
+    if _is_python(code):
+        return [], code, True
     includes = []
     remaining = []
     depth = 0
@@ -360,7 +368,7 @@ def split_includes(code):
                 brace_blocks = max(0, brace_blocks - 1)
                 continue
         depth = _depth_after(mask, depth)
-    return includes, "\n".join(remaining)
+    return includes, "\n".join(remaining), False
 
 
 def _pipeline_positions_python(mask):
@@ -684,6 +692,11 @@ def _lower_null_assignment(line, mask, comment):
 
 
 def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL, _line_origins=None):
+    return _parse_repython(code, mode, max_unroll=max_unroll, _line_origins=_line_origins)
+
+
+def _parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL,
+                    _line_origins=None, known_python=False):
     """Convert REPY source to Python, preserving UTF-8 text and normal Python."""
     if not isinstance(code, str):
         raise TypeError("source code must be a string")
@@ -691,7 +704,7 @@ def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL, _line
         raise ValueError(f"Unknown compiler mode: {mode}")
     validate_max_unroll(max_unroll)
     code = code.replace("\r\n", "\n").replace("\r", "\n")
-    if _is_python(code):
+    if known_python or _is_python(code):
         if _line_origins is not None:
             _line_origins.extend(range(1, (code.count("\n") + 1) + 1))
         return code
