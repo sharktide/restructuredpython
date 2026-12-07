@@ -53,3 +53,7 @@ repy-aot alpha.py beta.repy --batch --backend c --output-dir build-kernels
 ```
 
 `--batch` accepts up to 64 independent flat module sources and uses each filename stem as its import name. Both backends and Python-only mode are supported. Case-insensitive module and artifact collisions are rejected, and all builds complete in a temporary tree before the new destination is reserved and copied. A compilation failure leaves no destination; an abrupt process kill during final copying can leave an incomplete destination. No existing output directory is overwritten. Batch builds do not resolve imports, infer dependencies, link modules together, or support dotted overlays; install and test the resulting artifacts in their intended environment. The API is `restructuredpython.aot.build_modules([...], output_dir, backend='c')`.
+
+### Parallel batch compilation
+
+Use `--workers 2` (up to 8) with `--batch` or `build_modules(..., workers=2)` to build independent modules in separate spawned processes. Each worker uses its own temporary toolchain and output directory; the parent checks artifact names and confinement before copying into the publication tree. The default remains sequential. Failures publish no destination, and output ordering is unchanged. Python callers using spawn-based workers must protect their entry point with `if __name__ == '__main__':`; interactive environments may not support spawning. Native toolchains may consume substantial RAM per worker, so measure before increasing concurrency. No fixed speedup is promised.
