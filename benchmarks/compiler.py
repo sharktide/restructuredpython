@@ -70,12 +70,24 @@ def main():
         )
         python_compile = median_seconds(lambda: parser.parse_repython(code), args.repeat)
 
+    # Isolate assembly from parser nesting limits using the rendering helper.
+    stages = ["value"] + ["stage_" + str(i) for i in range(5000)]
+    def iterative():
+        value = stages[0]
+        for stage in stages[1:]:
+            value = parser._apply_pipeline(value, stage)
+        return value
+    assert iterative() == parser._render_pipeline(stages)
+    iterative_time = median_seconds(iterative, args.repeat)
+    linear_time = median_seconds(lambda: parser._render_pipeline(stages), args.repeat)
+
     print(f"Input: {len(lines):,} lines; {len(code.encode('utf-8')):,} UTF-8 bytes")
     print(f"{'Operation':<24} {'Python (s)':>12} {'C (s)':>12} {'Speedup':>10}")
     for label, reference_time, native_time in (
         ("Lexical/structural scan", python_scan, native_scan),
         ("Full transpilation", python_compile, native_compile),
         ("New expression scans", old_native_compile, native_compile),
+        ("Pipeline rendering", iterative_time, linear_time),
     ):
         print(f"{label:<24} {reference_time:>12.6f} {native_time:>12.6f} "
               f"{reference_time / native_time:>9.2f}x")

@@ -444,13 +444,15 @@ _expression_separators = _native.expression_separators if NATIVE_AVAILABLE else 
 _coalesce_positions = _native.coalesce_positions if NATIVE_AVAILABLE else _coalesce_positions_python
 
 
-def _apply_pipeline(value, callable_expr):
-    """An explicit ? argument inserts the piped expression exactly once."""
+def _pipeline_parts(callable_expr):
+    """Return prefix/suffix around a single pipeline input, validating placeholders."""
+    if "?" not in callable_expr and "'" not in callable_expr and '"' not in callable_expr:
+        return callable_expr + "(", ")"
     # Use the source lexer, not raw replacement: ? in strings is data.
     mask, _, _, _ = _lex_source_line([callable_expr], 0, None, None)
     positions = [i for i, char in enumerate(mask) if char == "?"]
     if not positions:
-        return f"{callable_expr}({value})"
+        return callable_expr + "(", ")"
     if len(positions) != 1:
         raise SyntaxError("A pipeline call requires exactly one ? placeholder")
     position = positions[0]
@@ -467,7 +469,23 @@ def _apply_pipeline(value, callable_expr):
     candidates = [*call.args, *(kw.value for kw in call.keywords if kw.arg is not None)]
     if not any(isinstance(arg, ast.Name) and arg.id == marker for arg in candidates):
         raise SyntaxError("Pipeline placeholder must be a direct positional or keyword argument")
-    return callable_expr[:position] + "(" + value + ")" + callable_expr[position + 1:]
+    return callable_expr[:position] + "(", ")" + callable_expr[position + 1:]
+
+
+def _apply_pipeline(value, callable_expr):
+    prefix, suffix = _pipeline_parts(callable_expr)
+    return prefix + value + suffix
+
+
+def _render_pipeline(parts):
+    prefixes, suffixes = [], []
+    for stage in parts[1:]:
+        prefix, suffix = _pipeline_parts(stage)
+        prefixes.append(prefix)
+        suffixes.append(suffix)
+    # Every stage wraps the preceding value exactly once. Assemble once,
+    # rather than copying the growing nested expression at every stage.
+    return "".join([*reversed(prefixes), parts[0], *suffixes])
 
 
 def _coalesce_segment(text, mask):
@@ -492,6 +510,8 @@ def _coalesce_segment(text, mask):
 
 def _lower_segment(text, mask, *, statement=False):
     """Lower a pipeline in one expression or statement segment."""
+    if "|>" not in mask:
+        return text
     pipes, assignment = _pipeline_positions(mask)
     if not pipes:
         return text
@@ -519,10 +539,7 @@ def _lower_segment(text, mask, *, statement=False):
     parts = [text[a:b].strip() for a, b in zip(positions, ends)]
     if any(not part for part in parts):
         raise SyntaxError("A pipeline requires a value and a callable on each side of |>.")
-    # Parenthesize callable expressions only when needed (e.g. lambdas).
-    value = parts[0]
-    for callable_expr in parts[1:]:
-        value = _apply_pipeline(value, callable_expr)
+    value = _render_pipeline(parts)
     prefix = text[:start]
     if assignment is not None:
         prefix = prefix.rstrip() + " "
@@ -544,14 +561,27 @@ def _lower_group(text, mask, *, statement=False, nesting=0, coalesce=False):
     groups = _group_bounds(mask)
     # Rewrite child groups and hide their interiors in the parent mask.
     # Preserve their opening/closing delimiters and the outer source text.
+    edits = []
     for opening, closing in reversed(groups):
         inner_mask = mask[opening + 1:closing]
         if "|>" not in inner_mask and "??" not in inner_mask:
             continue
         inner = _lower_group(text[opening + 1:closing], inner_mask, nesting=nesting + 1,
                              coalesce=mask[opening] == "(")
-        text = text[:opening + 1] + inner + text[closing:]
-        mask = mask[:opening + 1] + " " * len(inner) + mask[closing:]
+        edits.append((opening + 1, closing, inner))
+    if edits:
+        # Preserve the previous right-to-left validation order, but assemble
+        # disjoint group replacements in one pass over the original strings.
+        text_parts, mask_parts = [], []
+        start = 0
+        for opening, closing, inner in reversed(edits):
+            text_parts.extend((text[start:opening], inner))
+            mask_parts.extend((mask[start:opening], " " * len(inner)))
+            start = closing
+        text_parts.append(text[start:])
+        mask_parts.append(mask[start:])
+        text = "".join(text_parts)
+        mask = "".join(mask_parts)
 
     # Separate expressions only at depth zero. Do not split a walrus operator.
     separators = _expression_separators(mask)
