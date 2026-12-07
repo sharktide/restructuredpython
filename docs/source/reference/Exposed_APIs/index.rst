@@ -8,7 +8,7 @@ To start off, use
 
     import restructuredpython as repy
 
-There are currently (2) exposed APIs of this package
+Public APIs include parse, compile_file, compile_project, run_file, check_syntax, and optimize_python. Compilation does not execute source. run_file executes trusted code in the current interpreter.
 
 .. toctree::
    :maxdepth: 2

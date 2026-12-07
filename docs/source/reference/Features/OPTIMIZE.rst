@@ -1,86 +1,48 @@
-<OPTIMIZE> Directives
-=====================
+Optimization directives
+=======================
 
-reStructuredPython allows you to apply runtime optimizations using special 
-compiler directives and decorators. These directives can be applied to both
-loops and functions to enhance performance, enable diagnostics,
-and optionally parallelize execution.
+All optimization directives are explicit opt-ins. Ordinary Python is
+unchanged without them.
 
-Loop Optimization
------------------
+Native functions
+----------------
 
-Use ``<OPTIMIZE ...>`` before a ``for`` or ``while`` loop to apply runtime enhancements:
+.. code-block:: repy
 
-.. code-block:: python
-
-    <OPTIMIZE gct=True, parallel=True, profile=True, cache=True>
-    for i in range(10_000_000) {
-        temp = str(i) * 10
+    <OPTIMIZE native=True>
+    def count(values) {
+        total = 0
+        for value in values {
+            total += len(value)
+        }
+        return total
     }
 
+See :doc:`../../guides/native-runtime` for supported shapes and fallback rules.
 
-.. versionadded:: 2.6.0
-   The cache option
+Loop unrolling
+--------------
 
-.. versionchanged:: 2.6.0
-   The parallel functionality from multiprocessing to multithreading
+.. code-block:: repy
 
-Arguments for <OPTIMIZE ...> on loops include:
+    <OPTIMIZE unroll=4>
+    for value in values {
+        consume(value)
+    }
 
-- ``gct=False``: Trigger garbage collection before loop execution.
+The default maximum unroll factor is 128. Set max_unroll in the project
+configuration or --max-unroll on the CLI, up to 4096; a separate expansion
+budget prevents excessive generated code. Unrolling preserves ordinary
+loop control, while generated code may be reformatted.
 
-- ``profile=False``: Log execution time of the loop.
+Legacy runtime wrappers
+-----------------------
 
-- ``parallel=False``: Attempts **multithreading** using ``concurrent.futures.ThreadPoolExecutor``
+Profile, trace, cache, garbage-collection and parallel options are
+explicit runtime features. Legacy loop wrapping can change local scope
+and iteration semantics; do not use it where those properties matter.
+Parallel execution is thread-based, not a transactional or CPU-native
+execution mechanism. Caching must be limited to suitable pure functions.
+The runtime package may be needed by the generated code.
 
-- ``cache=False``: Enable memoization for loop-returning functions.
-
-- ``unroll=N``: Explicitly unroll synchronous ``for`` and ``while`` loops. The default maximum factor is 128; use ``--max-unroll N`` or ``[config].max_unroll`` to raise it (up to 4096). A separate generated-code budget prevents excessive expansion, including nested loops. The compiler preserves iteration order, break, continue, and loop else; it rejects combining unrolling with active caching or parallel execution. GC and profiling can be combined with unrolling. AST-based expansion may reformat the generated module and introduces temporary internal names. Benchmark the generated program before choosing a large factor.
-
-.. warning::
-   **<OPTIMIZE parallel=True> on loops uses multithreading only.** 
-   For true multiprocessing, use python's multiprocessing module with
-   top-level functions and ensure your script includes freeze_support
-   due to limitations of python's multiprocessing setup.
-
-   .. code-block:: python
-      if __name__ == "__main__":
-         from multiprocessing import freeze_support
-         freeze_support()
-         main()
-
-
-Function Optimization
----------------------
-
-You can also apply ``<OPTIMIZE ...>`` before a function definition 
-to enable diagnostics and performance enhancements:
-
-.. code-block:: python
-
-   <OPTIMIZE profile=True, trace=True, cache=True>
-   def compute(x) {
-      return x ** 2
-   }
-
-.. versionadded:: 2.6.0
-
-   Note: Function optimization now includes caching 
-   as well profiling and tracing, starting from version 2.6.0
-
-Arguments for <OPTIMIZE ...> on functions include
-
-- ``cache=False``: Uses LRU cahching for function memoization
-- ``profile=False``: Log execution time of the function.
-- ``trace=True``: Trace events for the function
-
-This will generate a python file that imports the
-optimization decorators from this ( the ``restructuredpython`` package ),
-so you will need to have this package installed via pip on systems
-running your compiled, optimized program.
-
-.. note::
-   However, as of 2.6.0, you could technically open the generated python file, remove the imports from ``restructuredpython``, and instead use ``include 'subinterpreter.optimize'``. However, this is expictily NOT recommended as it will break in future versions of reStructuredPython and will include an annoying copyright header in the generated file.
-
-.. note::
-   We recommend running this with ``repycl`` the restructuredpython interpreter & launcher.
+See :doc:`../../guides/performance` before deploying optimized code.

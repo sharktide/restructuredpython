@@ -95,6 +95,10 @@ The C accelerator handles Unicode-aware lexical scanning, delimiter nesting and 
 
 To force the reference backend, set `REPY_PURE_PYTHON=1` before importing the package. To measure both backends on identical generated source, install the native extension and run `python benchmarks/compiler.py --blocks 5000`. The benchmark reports both scanner-only and end-to-end transpilation throughput.
 
+## Production adoption
+
+Read the [performance guide](docs/source/guides/performance.rst), [production adoption guide](docs/source/guides/production.rst), and [language reference](docs/source/reference/Syntax_Guide.rst). Development documentation may describe unreleased features.
+
 ## Development
 
 ```sh

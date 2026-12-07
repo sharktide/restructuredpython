@@ -1,128 +1,77 @@
-Syntax Guide
+Syntax guide
 ============
 
-reStructuredPython introduces a syntax that combines Python's functionality with JavaScript-like conventions. Below are some key syntax elements:
+REPY accepts normal Python. All syntax below is optional.
 
-You can find these and everything else in the :doc:`Features <reference/Features/index>` section
+Brace blocks
+------------
 
-1. **Control Loop Syntax** Latest in 0.6.0
+.. code-block:: repy
 
-    Control loops and class/function definitions use curly brackets instead of ":" like in regular Python
+   if ready {
+       process()
+   }
+   else {
+       wait()
+   }
 
-   .. code-block:: repy
+Braces replace the terminal colon and mark the end of an indented suite.
+Python indentation remains mandatory. Closing braces occupy their own lines.
 
-        x = int(input('gimme a num'))
-        if x == 2 {
-            print("x is 2!")
-            if (input("say 'yes'") == 'yes') {
-                print('Hi')
-            }
-        } 
-        elif x < 2 {
-            print("x is less than 2!")
-        } 
-        else {
-            print("x is greater than 2!")
-        }
+Pipelines
+---------
 
-        for i in range(10) {
-            print(i)
-        }
+.. code-block:: repy
 
-        def my_function(param) {
-            return param
-        }
+   result = "  hello " |> str.strip |> str.upper
 
-2. **Header Files** Latest in 0.5.0
+This lowers to str.upper(str.strip("  hello ")). Bare stages are callables;
+normal Python call evaluation order applies.
 
-    reStructuredPython offers a new and exciting feature not present in regular python. The addition of header files, written in a ``.cdata`` file extension are regular ``.repy`` files written in reStructuredPython that are compiled and automatically included in the final compilation of a ``.repy`` file.
+Headers and comments
+--------------------
 
-    Example usage:
+.. code-block:: repy
 
-    .. code-block:: repy
+   include 'shared.cdata'
+   /* A standalone multiline comment.
+      Its contents are not executable. */
+   result = shared_function()
 
-        include 'path/to/my/file.cdata'
+Includes are module-level, deduplicated, root-confined and UTF-8.
 
-        afunctiondefinedintheheaderfile()
+Conditional conveniences
+------------------------
 
-    ``file.cdata``:
+.. code-block:: repy
 
-    .. code-block:: repy
+   unless ready {
+       wait()
+   }
+   timeout = None
+   timeout ??= 30
 
-        def afunctiondefinedintheheaderfile() {
-            print('This function was made in a header file')
-        }
-    
-    Result:
+None-only assignment preserves falsey values and evaluates the right side
+lazily. Its left side must be an existing simple name.
 
-    .. code-block:: python
+See the language feature reference and performance guide for details.
 
-        def afunctiondefinedintheheaderfile() :
-            print('This function was made in a header file')
+Expression conveniences
+-----------------------
 
-        afunctiondefinedintheheaderfile()
+.. code-block:: repy
 
-3. **Function Chaining** Latest in 0.7.0
+   timeout = (configured_timeout ?? 30)
+   text |> str.replace(?, "old", "new")
 
-    In reStructuredPython 0.7.0, a new feature called function chaning was created. In 0.7.0, you can chain functions using the ``|>`` operartor to increase readablility and efficency
+See :doc:`Features/expressions` for evaluation order and supported contexts.
 
-    Example:
+Compile-time declarations
+-------------------------
 
-    .. code-block:: repy
+.. code-block:: repy
 
-        def preprocess(data) {
-            return data * 2
-        }
-        def analyze(data) {
-            return data + 3
-        }
-        def summarize(data) {
-            return f"Result: {data}"
-        }
-        result = 5 |> preprocess |> analyze |> summarize
-        print(result)
+   constexpr capacity(workers, batch) = workers * batch
+   const MAX_ITEMS = capacity(8, 128)
 
-    This compiles into:
-
-    .. code-block:: python
-
-        def preprocess(data) :
-            return data * 2
-        def analyze(data) :
-            return data + 3
-        def summarize(data) :
-            return f"Result: {data}"
-        result = summarize(analyze(preprocess(5)))
-        print(result)
-
-    This is best used in conjunction with header files.
-
-4. **Multiline Comments** Latest in 0.8.0
-
-    In reStructuredPython 0.8.0, we added multiline comments with an near identical syntax to JavaScript to make large comments in programs easier to write, a feature that python doesn't have.
-
-    Example:
-
-    .. code-block:: repy
-
-        /* This is a multiline comment
-        that spans multiple lines */
-        if True:
-            print("Hello World")
-    This compiles into:
-
-    .. code-block:: repy
-
-        # This is a multiline comment
-        # that spans multiple lines
-        if True:
-            print("Hello World")
-
-    This should be pretty easy to grasp for a developer who knows the syntax of the C and JavaScript familes to use.
-    This feature is also useful for including documentation in files when a docstring is too long or not an option.
-
-            
-
-    
-
-    
+See :doc:`Features/constexpr` for the bounded expression grammar and build-time snapshot semantics.

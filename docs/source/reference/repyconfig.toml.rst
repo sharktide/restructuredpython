@@ -11,6 +11,8 @@ the current working directory. Exclusions are relative to that directory.
     compile = "all"
     exclude = ["./tests/*", "./docs/*"]
     max_unroll = 128
+    optimization = 0
+    incremental = false
 
     [modes.full]
     exclude = []

@@ -1,0 +1,90 @@
+Performance guide
+=================
+
+Measure before changing code
+----------------------------
+
+The C lexer speeds up compilation, not the resulting application. AST passes
+transform generated Python. Guarded native runtime kernels and AOT builds
+may reduce application CPU time. Measure representative workloads, verify
+output and exception equivalence, and compare CPU time, memory, latency and
+throughput. Network-bound programs may see little benefit.
+
+Optimization levels
+-------------------
+
+.. list-table::
+   :header-rows: 1
+
+   * - Level
+     - Contract
+   * - O0 (default)
+     - No AST optimization.
+   * - O1
+     - Bounded literal folding and conditional expressions.
+   * - O2
+     - Also immutable literal membership lowering.
+   * - O3
+     - Also bounded local integer propagation in straight-line functions.
+
+.. code-block:: shell
+
+   repy main.repy -O2
+   repy repyconfig.toml --optimization 2
+
+Native functions
+----------------
+
+.. code-block:: repy
+
+   <OPTIMIZE native=True>
+   def count_content(messages) {
+       total = 0
+       for message in messages {
+           total += len(message["content"])
+       }
+       return total
+   }
+
+This is a compiler-recognized kernel, not unrestricted C code generation.
+Exact-type guards and overflow checks keep the original Python fallback
+available. Unsupported shapes fail compilation. Native execution needs
+REPY on the target; set REPY_PURE_PYTHON=1 before importing to force fallback.
+
+Ahead-of-time builds
+--------------------
+
+.. code-block:: shell
+
+   python -m pip install "restructuredpython[aot]"
+   repy-aot processing.py --output-dir build-processing
+   repy-aot kernels.repy --output-dir build-kernels --typed
+
+Cython is an optional build dependency. Compiled modules are platform and
+Python ABI specific. Typed mode may change semantics and requires explicit
+selection. Never build untrusted code.
+
+Profiling
+---------
+
+.. code-block:: shell
+
+   repy-profile record --output profile.json workload.repy
+   repy-profile plan profile.json --min-calls 100
+
+The profiler measures the calling thread, using Python fallback for guarded
+native kernels. It ranks hotspots rather than automatically rewriting them.
+Reports contain relative filenames, function names and timings, not arguments.
+
+.. toctree::
+   :maxdepth: 1
+
+   optimizer
+   native-runtime
+   aot
+   profiling
+   concurrency
+   incremental-output
+   source-maps
+   loop-fusion
+   typed-aot

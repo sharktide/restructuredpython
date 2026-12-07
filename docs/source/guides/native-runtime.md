@@ -1,0 +1,45 @@
+# Native runtime specialization (experimental)
+
+`<OPTIMIZE native=True>` on a module-level synchronous function selects a
+compiler-recognized native kernel. Currently supported:
+
+* A zero-initialized accumulator adding each integer in an iterable.
+* A zero-initialized accumulator adding `record["literal"]` integer fields or `len(record["literal"])` string field lengths.
+* A zero-initialized accumulator adding `len(item)` for each string.
+* A loop returning true on the first substring match, otherwise false
+  (arguments in order: text, needles).
+
+Example:
+
+```repy
+<OPTIMIZE native=True>
+def count_chars(values: list[str]) -> int {
+    total = 0
+    for item in values {
+        total += len(item)
+    }
+    return total
+}
+```
+
+The compiler retains the original function and emits guarded dispatch to
+ahead-of-time compiled C kernels shipped in the REPY native extension.
+No compiler or subprocess is invoked on application startup. It is not
+arbitrary function-to-C code generation. Unsupported source shapes fail
+compilation rather than silently promising a speedup.
+
+Exact built-in lists/tuples, strings and integers are optimized. Subclasses,
+iterators, overflow, keyword arguments, tracing/profiling and overridden len
+use the original Python function. Arithmetic never wraps or coerces integers.
+The C kernels hold the GIL and use no user callbacks. Fast-path work is bounded to 32,768 items and an estimated 8 Mi code-point search budget; larger workloads fall back to interruptible Python. Active Python monitoring also falls back. REPY_PURE_PYTHON=1 or a
+missing extension uses the original function. Opt-in wrappers change function
+introspection and do not promise identical tracing/timing. Do not use this
+as a substitute for authorization or billing correctness tests.
+
+Do not combine native=True with other OPTIMIZE options or decorators.
+
+The GIL stays held for short, bounded kernels over borrowed references from mutable Python lists. Releasing it mid-scan would permit concurrent list mutation and unsafe borrowed-pointer access. Pending signals are checked before and after bounded fast paths, not while borrowing objects; larger workloads use the original Python implementation.
+
+Record fast paths accept exact built-in dictionaries with only exact string keys, up to 32 fields per record, 8,192 records, and literal field names up to 128 code points. Unsupported values, missing keys, custom key behavior, and integer overflow fall back to Python. These kernels are suitable for homogeneous JSON-derived message records; unsupported values in the selected field use the original Python path; unrelated fields are not inspected. Do not use this as a substitute for tokenization or financial arithmetic.
+
+Nested literal dictionary paths of up to four keys are supported, for example `record['usage']['tokens']` or `len(record['message']['content']['text'])`. Every traversed dictionary is checked independently for exact string keys and bounded size. A missing key, subclass, non-dictionary intermediate or unsupported final value falls back to the original Python function. No generic JSON parsing or tokenization is performed.

@@ -1,0 +1,49 @@
+Production adoption
+===================
+
+Compatibility contract
+----------------------
+
+REPY is a Python superset. Default compilation must preserve the logical
+behavior of valid Python. Syntax extensions and behavior-changing features
+require explicit source syntax, directives, config or CLI/API options.
+REPY is not a security sandbox.
+
+Incremental migration
+---------------------
+
+1. Establish a Python baseline with regression tests.
+2. Select a CPU-heavy module outside authorization and financial settlement.
+3. Explicitly enable a compiler optimization or build the existing Python
+   module with repy-aot. Keep source and fallback artifacts.
+4. Compare outputs, exceptions, concurrency behavior and performance on
+   representative inputs. Microbenchmarks do not predict service latency.
+5. Pin dependencies, build in CI and deploy tested artifacts for the target ABI.
+
+.. code-block:: toml
+
+   [config]
+   compile = "all"
+   optimization = 0
+   max_unroll = 128
+   exclude = ["./tests/*", "./docs/*"]
+
+Build and runtime safety
+------------------------
+
+- Use repy --check to validate generated Python.
+- Includes must stay inside the project root.
+- Never execute or build untrusted source.
+- Do not assume annotations enforce runtime types.
+- Avoid legacy loop wrapping when iteration order, scope or side effects matter.
+- Do not cache tenant-specific or security-sensitive functions without
+  correctly scoped keys and invalidation.
+- Verify native and fallback paths, not just import success.
+- Build native artifacts into a new directory and deploy only tested outputs.
+
+Debugging
+---------
+
+Debug generated Python. AST transformations can reformat code and change
+line numbers. Profiling locations refer to generated Python, including
+flattened headers. Use -O0 and remove explicit directives to isolate issues.
