@@ -61,3 +61,15 @@ Within a single arithmetic expression, the direct C emitter reuses identical che
 ## Short-circuit conditions and augmented assignments
 
 Integer truth tests may use `and`, `or` and `not` in conditions, including while and conditional expressions. Later operands execute only when Python would evaluate them. Boolean expressions are not accepted as general integer-valued expressions. Existing integer locals and parameters can use `+=`, `-=`, `*=`, `//=`, and `%=` without changing their C storage. Undefined bindings and other operators remain rejected. Direct C multiplication now accepts full-width signed 64-bit operands when the product is representable, matching the built-in native kernel's checked arithmetic. Out-of-range values and results restart the original Python function.
+
+## Bounded native range loops
+
+```python
+def total(start, stop, step):
+    result = 0
+    for i in range(start, stop, step):
+        result += i
+    return result + 0
+```
+
+The explicit direct C backend supports nested positional one-, two- or three-argument `range` loops in scalar functions, including negative steps. Arguments are evaluated once and snapshotted. Fresh loop targets are conservatively unavailable after the loop, and loop-carried bindings require stable storage. The same 32,768 shared iteration budget applies to nested `for`/`while` loops. Zero steps, arithmetic overflow and unsupported values restart Python; Python raises its usual exceptions. The public Python wrapper checks the resolved `range` against CPython's genuine built-in range type; a replaced or locally rebound range is not silently compiled. As with other native optimizations, do not concurrently mutate module globals during a call. The internal companion functions are not a public API. `for ... else`, `break`, `continue`, arbitrary iterators and non-integer range arguments are not compiled by this pass.
