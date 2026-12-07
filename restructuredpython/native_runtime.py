@@ -22,7 +22,7 @@ else:
 def native_function(kernel, field=None):
     record_kernel = kernel in {"sum_field_lengths", "sum_field_ints", "sum_field_pair_ints"}
     expression_kernel = kernel in {"sum_integer_expression", "map_integer_expression", "filter_integer_expression"}
-    if kernel not in {"map_integer_expression", "filter_integer_expression", "count_byte", "sum_integer_expression", "sum_lengths", "sum_ints", "contains_any", "sum_field_lengths", "sum_field_ints", "sum_field_pair_ints"}:
+    if kernel not in {"sum_floats", "map_integer_expression", "filter_integer_expression", "count_byte", "sum_integer_expression", "sum_lengths", "sum_ints", "contains_any", "sum_field_lengths", "sum_field_ints", "sum_field_pair_ints"}:
         raise ValueError(f"Unknown native kernel: {kernel}")
     if record_kernel and not _valid_record_field(field):
         raise ValueError("Native record kernels require one to four literal string fields of at most 128 characters each")
