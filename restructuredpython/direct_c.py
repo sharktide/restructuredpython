@@ -27,8 +27,16 @@ static int sub_i(long long a, long long b, long long *out) {
     *out = a-b; return 1;
 }
 static int mul_i(long long a, long long b, long long *out) {
-    if (a < -2147483648LL || a > 2147483647LL ||
-        b < -2147483648LL || b > 2147483647LL) return 0;
+    if (a >= -2147483648LL && a <= 2147483647LL &&
+        b >= -2147483648LL && b <= 2147483647LL) {
+        *out = a*b; return 1;
+    }
+    if (a > 0) {
+        if (b > LLONG_MAX/a || b < LLONG_MIN/a) return 0;
+    } else if (a < 0) {
+        if ((b > 0 && a < LLONG_MIN/b) ||
+            (b < 0 && a < LLONG_MAX/b)) return 0;
+    }
     *out = a*b; return 1;
 }
 static int divmod_i(long long a, long long b, long long *out, int mod) {
@@ -86,6 +94,23 @@ class _Emitter:
         self.has_loops = False
 
     def condition(self, node, depth=0):
+        self.count += 1
+        if self.count > MAX_NODES or depth > MAX_DEPTH:
+            raise ValueError("Direct C condition budget exceeded")
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return f"!({self.condition(node.operand, depth+1)})"
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, (ast.And, ast.Or)):
+            temp = f"truth{self.count}_{len(self.lines)}"
+            first = self.condition(node.values[0], depth+1)
+            self.lines.append(f"int {temp} = !!({first});")
+            for child in node.values[1:]:
+                self.lines.append(f"if ({temp if isinstance(node.op, ast.And) else '!' + temp}) {{")
+                self.expressions.clear()
+                value = self.condition(child, depth+1)
+                self.lines.append(f"{temp} = !!({value});")
+                self.lines.append("}")
+                self.expressions.clear()
+            return temp
         if isinstance(node, ast.Compare) and len(node.ops) == 1:
             operators = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<",
                          ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
@@ -111,6 +136,14 @@ class _Emitter:
                 if name not in self.locals:
                     self.locals[name] = f"local{len(self.locals)}"
                 self.names[name] = self.locals[name]
+                self.lines.append(f"{self.names[name]} = {value};")
+            elif (isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name)
+                  and stmt.target.id in self.names):
+                name = stmt.target.id
+                # The existing storage is stable, and all values are exact
+                # integers. Reuse the same checked arithmetic emitter.
+                value = self.expression(ast.BinOp(left=ast.Name(id=name, ctx=ast.Load()),
+                                                   op=stmt.op, right=stmt.value))
                 self.lines.append(f"{self.names[name]} = {value};")
             elif isinstance(stmt, ast.If):
                 test = self.condition(stmt.test)
