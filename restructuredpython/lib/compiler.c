@@ -553,7 +553,98 @@ static PyObject *native_sum_field_pair_ints(PyObject *self, PyObject *args) {
     return Py_BuildValue("(LL)", totals[0], totals[1]);
 }
 
+
+/* A validated, bounded postfix integer expression. The native path never
+ * coerces user objects, and all arithmetic is checked before evaluation. */
+static int checked_add(long long a, long long b, long long *out) {
+    if ((b > 0 && a > LLONG_MAX - b) || (b < 0 && a < LLONG_MIN - b)) return 0;
+    *out = a + b;
+    return 1;
+}
+static int checked_sub(long long a, long long b, long long *out) {
+    if ((b > 0 && a < LLONG_MIN + b) || (b < 0 && a > LLONG_MAX + b)) return 0;
+    *out = a - b;
+    return 1;
+}
+
+static PyObject *native_sum_integer_expression(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *values, *program;
+    if (!PyArg_ParseTuple(args, "OO:sum_integer_expression", &values, &program)) return NULL;
+    if (!PyTuple_CheckExact(program)) Py_RETURN_NOTIMPLEMENTED;
+    Py_ssize_t size = PyTuple_GET_SIZE(program);
+    if (size < 2 || size > 64 || size % 2) Py_RETURN_NOTIMPLEMENTED;
+    int ops[32], height = 0, seen_item = 0;
+    long long operands[32];
+    for (Py_ssize_t i = 0; i < size / 2; ++i) {
+        PyObject *op = PyTuple_GET_ITEM(program, 2*i);
+        PyObject *arg = PyTuple_GET_ITEM(program, 2*i+1);
+        if (!op || !arg || !PyLong_CheckExact(op) || !PyLong_CheckExact(arg)) Py_RETURN_NOTIMPLEMENTED;
+        int overflow = 0;
+        long long opcode = PyLong_AsLongLongAndOverflow(op, &overflow);
+        if (PyErr_Occurred()) return NULL;
+        if (overflow || opcode < 0 || opcode > 5) Py_RETURN_NOTIMPLEMENTED;
+        long long operand = PyLong_AsLongLongAndOverflow(arg, &overflow);
+        if (PyErr_Occurred()) return NULL;
+        if (overflow || (opcode != 1 && operand != 0) ||
+            operand < -2147483648LL || operand > 2147483647LL) Py_RETURN_NOTIMPLEMENTED;
+        if (opcode < 2) {
+            ++height;
+            if (opcode == 0) seen_item = 1;
+        } else if (opcode == 5) {
+            if (height < 1) Py_RETURN_NOTIMPLEMENTED;
+        } else {
+            if (height < 2) Py_RETURN_NOTIMPLEMENTED;
+            --height;
+        }
+        ops[i] = (int)opcode;
+        operands[i] = operand;
+    }
+    if (height != 1 || !seen_item) Py_RETURN_NOTIMPLEMENTED;
+    if (PyErr_CheckSignals() < 0) return NULL;
+    Py_ssize_t n = sequence_size(values);
+    if (n < 0 || n > MAX_KERNEL_ITEMS || n > 262144 / (size / 2)) Py_RETURN_NOTIMPLEMENTED;
+    long long total = 0;
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        PyObject *item = sequence_item(values, i);
+        if (!item || !PyLong_CheckExact(item)) Py_RETURN_NOTIMPLEMENTED;
+        int overflow = 0;
+        long long value = PyLong_AsLongLongAndOverflow(item, &overflow);
+        if (PyErr_Occurred()) return NULL;
+        if (overflow) Py_RETURN_NOTIMPLEMENTED;
+        long long stack[32];
+        int sp = 0;
+        for (Py_ssize_t j = 0; j < size / 2; ++j) {
+            int op = ops[j];
+            if (op < 2) {
+                stack[sp++] = op == 0 ? value : operands[j];
+            } else if (op == 5) {
+                if (stack[sp-1] == LLONG_MIN) Py_RETURN_NOTIMPLEMENTED;
+                stack[sp-1] = -stack[sp-1];
+            } else {
+                long long b = stack[--sp], a = stack[sp-1], result;
+                if (op == 2) {
+                    if (!checked_add(a, b, &result)) Py_RETURN_NOTIMPLEMENTED;
+                } else if (op == 3) {
+                    if (!checked_sub(a, b, &result)) Py_RETURN_NOTIMPLEMENTED;
+                } else {
+                    /* A conservative 32-bit multiplicand guard makes the
+                     * product fit signed 64-bit on all supported platforms. */
+                    if (a < -2147483648LL || a > 2147483647LL ||
+                        b < -2147483648LL || b > 2147483647LL) Py_RETURN_NOTIMPLEMENTED;
+                    result = a * b;
+                }
+                stack[sp-1] = result;
+            }
+        }
+        if (!checked_add(total, stack[0], &total)) Py_RETURN_NOTIMPLEMENTED;
+    }
+    if (PyErr_CheckSignals() < 0) return NULL;
+    return PyLong_FromLongLong(total);
+}
+
 static PyMethodDef methods[] = {
+    {"sum_integer_expression", native_sum_integer_expression, METH_VARARGS, "Reduce a bounded integer expression IR."},
     {"sum_field_pair_ints", native_sum_field_pair_ints, METH_VARARGS, "Fuse two guarded integer record reductions."},
     {"sum_field_lengths", native_sum_field_lengths, METH_VARARGS, "Sum exact string field lengths."},
     {"sum_field_ints", native_sum_field_ints, METH_VARARGS, "Sum exact integer fields with overflow fallback."},
