@@ -232,6 +232,7 @@ def workloads():
         ("message_character_reduction", baseline_chars, "count_chars", (messages,)),
         ("routing_keyword_scan", baseline_keywords, "contains_keyword", (prompt, keywords)),
         ("integer_usage_aggregation", baseline_usage, "total_usage", (tokens,)),
+        ("small_integer_dispatch", baseline_usage, "total_usage", (tokens[:8],)),
     ]
 
 
