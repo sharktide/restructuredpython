@@ -61,3 +61,40 @@ class HeaderCacheTests(unittest.TestCase):
         self.assertLessEqual(cache.chars, 64)
         self.assertEqual(cache.transpile("#" + "x"*100, "classic", 128), "#" + "x"*100)
         self.assertLessEqual(cache.chars, 64)
+
+
+    def test_include_scans_are_cached_by_exact_content(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "repyconfig.toml"
+            config.write_text('[config]\ncompile = "all"\ncache_headers = true\n', encoding="utf-8")
+            outer = "include 'inner.cdata'\nvalue = base |> str\n"
+            (root / "outer.cdata").write_text(outer, encoding="utf-8")
+            inner = root / "inner.cdata"
+            inner.write_text("base = 2\n", encoding="utf-8")
+            for name in ("a", "b", "c"):
+                (root / f"{name}.repy").write_text("include 'outer.cdata'\nresult = value\n", encoding="utf-8")
+            with patch.object(compiler, "_split_includes_details", wraps=compiler._split_includes_details) as scan:
+                outputs = repy.compile_project(config)
+                self.assertEqual(sum(c.args[0] == outer for c in scan.call_args_list), 1)
+            self.assertTrue(all("base = 2" in p.read_text(encoding="utf-8") for p in outputs))
+            inner.write_text("base = 3\n", encoding="utf-8")
+            repy.compile_project(config)
+            self.assertTrue(all("base = 3" in p.read_text(encoding="utf-8") for p in outputs))
+
+    def test_split_cache_budget_and_failures(self):
+        cache = compiler._HeaderCache()
+        cache.MAX_CHARS = 128
+        cache.MAX_ENTRIES = 2
+        for i in range(10):
+            source = f"include 'header{i}.cdata'\n"
+            self.assertEqual(cache.split(source)[0], (f"header{i}.cdata",))
+        self.assertLessEqual(len(cache.split_entries), 2)
+        self.assertLessEqual(cache.split_chars, 128)
+        oversized = "include = " + repr("x" * 200)
+        self.assertTrue(cache.split(oversized)[2])
+        self.assertNotIn(oversized, cache.split_entries)
+        invalid = "if True {\n    include 'header.cdata'\n}\n"
+        with self.assertRaises(SyntaxError):
+            cache.split(invalid)
+        self.assertNotIn(invalid, cache.split_entries)

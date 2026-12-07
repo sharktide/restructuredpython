@@ -114,6 +114,29 @@ class _HeaderCache:
     def __init__(self):
         self.entries = OrderedDict()
         self.chars = 0
+        self.split_entries = OrderedDict()
+        self.split_chars = 0
+
+    def split(self, source):
+        # Cache only content-dependent successful scans. Never cache paths,
+        # recursive results, or filesystem metadata.
+        if "include" not in source or len(source) > self.MAX_CHARS:
+            return _split_includes_details(source)
+        if source in self.split_entries:
+            self.split_entries.move_to_end(source)
+            return self.split_entries[source][0]
+        includes, body, known_python = _split_includes_details(source)
+        result = (tuple(includes), body, known_python)
+        size = len(source) + len(body) + sum(map(len, includes))
+        if size > self.MAX_CHARS:
+            return result
+        while self.split_entries and (len(self.split_entries) >= self.MAX_ENTRIES
+                                      or self.split_chars + size > self.MAX_CHARS):
+            _, (_, old_size) = self.split_entries.popitem(last=False)
+            self.split_chars -= old_size
+        self.split_entries[source] = (result, size)
+        self.split_chars += size
+        return result
 
     def transpile(self, body, mode, max_unroll):
         key = (body, mode, max_unroll)
@@ -141,8 +164,11 @@ def _expand_header(path, mode, stack, seen, root, max_unroll, origins=None, cach
         return ""
     if len(stack) >= _MAX_INCLUDE_DEPTH:
         raise SyntaxError(f"Maximum include depth ({_MAX_INCLUDE_DEPTH}) exceeded")
-    headers, body, known_python = _process_includes(_read_source(path), path.parent, mode,
-                                      (*stack, path), seen, root, max_unroll, origins, cache)
+    source = _read_source(path)
+    scanned = cache.split(source) if cache is not None and origins is None else None
+    headers, body, known_python = _process_includes(source, path.parent, mode,
+                                      (*stack, path), seen, root, max_unroll, origins, cache,
+                                      scanned=scanned)
     seen.add(path)
     if known_python:
         generated = _mapped_body(body, mode, max_unroll, path, root, origins, known_python=True)
@@ -153,8 +179,8 @@ def _expand_header(path, mode, stack, seen, root, max_unroll, origins=None, cach
     return headers + generated + "\n"
 
 
-def _process_includes(code, directory, mode, stack, seen, root, max_unroll, origins=None, cache=None):
-    includes, body, known_python = _split_includes_details(code)
+def _process_includes(code, directory, mode, stack, seen, root, max_unroll, origins=None, cache=None, *, scanned=None):
+    includes, body, known_python = _split_includes_details(code) if scanned is None else scanned
     headers = []
     for name in includes:
         path = _resolve_header(name, directory, root)
