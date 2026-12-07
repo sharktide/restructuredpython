@@ -36,3 +36,24 @@ class ParallelProjectTests(unittest.TestCase):
             for invalid in (False, 0, 17, 1.5):
                 with self.assertRaises(ValueError):
                     repy.compile_project(config, workers=invalid)
+
+
+    def test_batched_worker_tasks_keep_order_and_parity(self):
+        from restructuredpython.restructuredpython import _project_chunksize
+        self.assertEqual(_project_chunksize(3, 2), 1)
+        self.assertEqual(_project_chunksize(128, 2), 8)
+        self.assertEqual(_project_chunksize(10000, 2), 16)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "repyconfig.toml"
+            config.write_text('[config]\ncompile = "all"\n', encoding="utf-8")
+            for index in reversed(range(48)):
+                (root / f"module_{index:03}.repy").write_text(
+                    f'if True {{\n    value = {index} |> str\n}}\n', encoding="utf-8")
+            (root / "irrelevant.txt").write_text("not Python", encoding="utf-8")
+            outputs = repy.compile_project(config, workers=1)
+            expected = [p.read_bytes() for p in outputs]
+            self.assertEqual(repy.compile_project(config, workers=2), outputs)
+            self.assertEqual([p.read_bytes() for p in outputs], expected)
+            self.assertEqual([p.name for p in outputs],
+                             [f"module_{i:03}.py" for i in range(48)])

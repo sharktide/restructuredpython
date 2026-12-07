@@ -358,6 +358,12 @@ def _validate_workers(workers):
     return workers
 
 
+def _project_chunksize(task_count, workers):
+    # Keep enough chunks for heterogeneous source sizes while amortizing IPC
+    # and serialization overhead for large collections of small modules.
+    return max(1, min(16, task_count // (workers * 8)))
+
+
 def _compile_project_source(task, cache=None):
     source, root, max_unroll, optimization = task
     return _generate(source, include_root=root, max_unroll=max_unroll,
@@ -413,7 +419,7 @@ def compile_project(filename, *, mode=None, check=False, max_unroll=None,
                    for pattern in patterns)
 
     files = sorted(p for p in root.rglob("*")
-                   if p.is_file() and p.suffix.lower() == ".repy" and not excluded(p))
+                   if p.suffix.lower() == ".repy" and not excluded(p) and p.is_file())
     pairs = []
     seen = {}
     for source in files:
@@ -435,7 +441,8 @@ def compile_project(filename, *, mode=None, check=False, max_unroll=None,
         with ProcessPoolExecutor(max_workers=min(workers, len(tasks)),
                                  mp_context=multiprocessing.get_context("spawn"),
                                  initializer=_init_worker_cache, initargs=(cache_headers,)) as pool:
-            generated = list(pool.map(_compile_worker_source, tasks))
+            generated = list(pool.map(_compile_worker_source, tasks,
+                                      chunksize=_project_chunksize(len(tasks), min(workers, len(tasks)))))
     else:
         cache = _HeaderCache() if cache_headers else None
         generated = [_compile_project_source(task, cache) for task in tasks]
