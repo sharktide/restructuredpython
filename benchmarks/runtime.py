@@ -11,6 +11,14 @@ import restructuredpython as repy
 
 REPY = """
 <OPTIMIZE native=True>
+def highest(values, initial):
+    best = initial
+    for value in values:
+        if value > best:
+            best = value
+    return best
+
+<OPTIMIZE native=True>
 def integer_dot(left, right):
     total = 0
     for x, y in zip(left, right):
@@ -107,6 +115,14 @@ def total_usage(tokens: list[int]) -> int {
     return total
 }
 """
+
+
+def baseline_highest(values, initial):
+    best = initial
+    for value in values:
+        if value > best:
+            best = value
+    return best
 
 
 def baseline_chars(messages):
@@ -215,6 +231,7 @@ def workloads():
     wide = [value * 2**32 for value in tokens]
     packed_weights = memoryview(struct.pack("i" * len(weights), *weights)).cast("i")
     return [
+        ("seeded_integer_maximum", baseline_highest, "highest", (tokens, 0)),
         ("integer_dot_product", baseline_dot, "integer_dot", (tokens, weights)),
         ("packed_int32_dot_product", baseline_dot, "integer_dot", (integers, packed_weights)),
         ("wide_integer_dot_product", baseline_dot, "integer_dot", (wide, weights)),
