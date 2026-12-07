@@ -14,6 +14,7 @@
 
 """Transpile REPY syntax without changing ordinary Python literals."""
 import ast
+from bisect import bisect_right
 import keyword
 import os
 import re
@@ -605,6 +606,35 @@ def _filter_for_separators(mask, separators):
     return [index for index in separators if mask[index] != "," or index >= end]
 
 
+_EXPRESSION_OPERATOR = re.compile(r"\|>|\?\?")
+
+
+def _affected_segments(mask, separators):
+    """Find disjoint segments containing at least one REPY expression token."""
+    if len(separators) < 16:
+        # On short lines, avoid an extra regex scan and binary searches.
+        start = 0
+        for stop in [*separators, len(mask)]:
+            if "|>" in mask[start:stop] or "??" in mask[start:stop]:
+                yield start, stop
+            start = stop + 1
+        return
+
+    # Separators are punctuation, never part of either operator. Discover
+    # operators in source order, visit each affected segment once, and
+    # skip unrelated collection elements, call arguments and statements.
+    last_stop = -1
+    for match in _EXPRESSION_OPERATOR.finditer(mask):
+        position = match.start()
+        if position < last_stop:
+            continue
+        index = bisect_right(separators, position)
+        start = separators[index-1] + 1 if index else 0
+        stop = separators[index] if index < len(separators) else len(mask)
+        yield start, stop
+        last_stop = stop
+
+
 def _lower_group(text, mask, *, statement=False, nesting=0, coalesce=False,
                  pipeline_cache=None):
     """Lower pipelines inside balanced bracket groups before their parent.
@@ -650,8 +680,9 @@ def _lower_group(text, mask, *, statement=False, nesting=0, coalesce=False,
     if statement and _FOR_PREFIX.match(mask):
         separators = _filter_for_separators(mask, separators)
     result = []
-    start = 0
-    for stop in [*separators, len(text)]:
+    previous = 0
+    for start, stop in _affected_segments(mask, separators):
+        result.append(text[previous:start])
         segment, segment_mask = text[start:stop], mask[start:stop]
         if "??" in segment_mask and "??=" not in segment_mask:
             if not coalesce or "|>" in segment_mask:
@@ -660,9 +691,8 @@ def _lower_group(text, mask, *, statement=False, nesting=0, coalesce=False,
         else:
             result.append(_lower_segment(segment, segment_mask, statement=statement,
                                          pipeline_cache=pipeline_cache))
-        if stop < len(text):
-            result.append(text[stop])
-        start = stop + 1
+        previous = stop
+    result.append(text[previous:])
     return "".join(result)
 
 

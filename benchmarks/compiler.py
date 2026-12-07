@@ -124,6 +124,21 @@ def main():
         assert list(parser._source_lines(formatted_lines)) == expected_lines
         formatted_single = median_seconds(lambda: list(parser._source_lines(formatted_lines)), args.repeat)
 
+    elements = [str(i) for i in range(20000)]
+    elements[123] = "123 |> str"
+    elements[-2] = "19998 |> str"
+    sparse = ", ".join(elements)
+    def all_segments(mask, separators):
+        start = 0
+        for stop in [*separators, len(mask)]:
+            yield start, stop
+            start = stop + 1
+    sparse_output = parser._lower_group(sparse, sparse)
+    sparse_time = median_seconds(lambda: parser._lower_group(sparse, sparse), args.repeat)
+    with patch.object(parser, "_affected_segments", all_segments):
+        assert parser._lower_group(sparse, sparse) == sparse_output
+        dense_time = median_seconds(lambda: parser._lower_group(sparse, sparse), args.repeat)
+
     print(f"Input: {len(lines):,} lines; {len(code.encode('utf-8')):,} UTF-8 bytes")
     print(f"{'Operation':<24} {'Python (s)':>12} {'C (s)':>12} {'Speedup':>10}")
     for label, reference_time, native_time in (
@@ -135,6 +150,7 @@ def main():
         ("Native batch lexer", old_batch_compile, native_compile),
         ("Source line iteration", individual_lines_time, batch_lines_time),
         ("Simple formatted batches", formatted_single, formatted_batch),
+        ("Sparse expression lowering", dense_time, sparse_time),
         ("Repeated placeholders", uncached_placeholders, cached_placeholders),
         ("For-target separators", prefix_time, filter_time),
         ("Simple formatted literals", old_literal_compile, native_compile),
