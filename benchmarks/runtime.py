@@ -224,6 +224,7 @@ def workloads():
         ("integer_list_mapping", baseline_mapped, "mapped", (tokens,)),
         ("integer_list_filtering", baseline_filtered_list, "filtered_list", (tokens,)),
         ("immutable_byte_count", baseline_byte_count, "count_byte", (data, 7)),
+        ("integer_list_count", baseline_byte_count, "count_byte", (tokens, tokens[0])),
         ("immutable_byte_sum", baseline_usage, "total_usage", (data,)),
         ("conditional_integer_reduction", baseline_filtered, "filtered", (tokens,)),
         ("integer_expression_reduction", baseline_weighted, "weighted", (tokens,)),

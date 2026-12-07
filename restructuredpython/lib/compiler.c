@@ -421,12 +421,36 @@ static PyObject *sum_bytes(PyObject *value) {
     return PyLong_FromUnsignedLongLong(total);
 }
 
+/* Reuse the explicit equality-count shape for homogeneous integer sequences.
+ * Borrowed items are inspected with the GIL held and no Python callbacks. */
+static PyObject *count_integer_sequence(PyObject *value, PyObject *needle) {
+    Py_ssize_t n = sequence_size(value);
+    if (n < 0 || n > MAX_KERNEL_ITEMS || !PyLong_CheckExact(needle))
+        Py_RETURN_NOTIMPLEMENTED;
+    int overflow = 0;
+    long long target = PyLong_AsLongLongAndOverflow(needle, &overflow);
+    if (PyErr_Occurred()) return NULL;
+    if (overflow) Py_RETURN_NOTIMPLEMENTED;
+    Py_ssize_t total = 0;
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        PyObject *item = sequence_item(value, i);
+        if (!PyLong_CheckExact(item)) Py_RETURN_NOTIMPLEMENTED;
+        long long number = PyLong_AsLongLongAndOverflow(item, &overflow);
+        if (PyErr_Occurred()) return NULL;
+        if (overflow) Py_RETURN_NOTIMPLEMENTED;
+        total += (number == target);
+    }
+    if (PyErr_CheckSignals() < 0) return NULL;
+    return PyLong_FromSsize_t(total);
+}
+
 static PyObject *native_count_byte(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *value, *needle;
     if (!PyArg_ParseTuple(args, "OO:count_byte", &value, &needle)) return NULL;
-    if (!PyBytes_CheckExact(value) || !PyLong_CheckExact(needle)) Py_RETURN_NOTIMPLEMENTED;
+    if (!PyLong_CheckExact(needle)) Py_RETURN_NOTIMPLEMENTED;
     if (PyErr_CheckSignals() < 0) return NULL;
+    if (!PyBytes_CheckExact(value)) return count_integer_sequence(value, needle);
     Py_ssize_t n = PyBytes_GET_SIZE(value);
     if (n > MAX_BYTE_KERNEL_SIZE) Py_RETURN_NOTIMPLEMENTED;
     int overflow = 0;
@@ -1448,7 +1472,7 @@ static PyMethodDef methods[] = {
     {"sum_field_ints", native_sum_field_ints, METH_VARARGS, "Sum exact integer fields with overflow fallback."},
     {"sum_lengths", native_sum_lengths, METH_O, "Sum lengths of exact Unicode strings."},
     {"byte_kernel_backend", native_byte_kernel_backend, METH_NOARGS, "Report the compiled byte kernel backend."},
-    {"count_byte", native_count_byte, METH_VARARGS, "Count an integer byte in immutable bytes."},
+    {"count_byte", native_count_byte, METH_VARARGS, "Count exact integers in bytes, lists or tuples."},
     {"sum_ints", native_sum_ints, METH_O, "Guarded signed integer reduction."},
     {"contains_any", native_contains_any, METH_VARARGS, "Ordered Unicode substring search."},
     {"lex_line", native_lex_line, METH_VARARGS, "Mask strings and comments with code-point offsets."},
