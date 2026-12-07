@@ -1162,7 +1162,62 @@ static PyObject *native_coalesce_positions(PyObject *self, PyObject *mask) {
     return expression_offsets(mask, 1);
 }
 
+
+static int format_letter(Py_UCS4 ch, int allow_template) {
+    return ch == 'f' || ch == 'F' || (allow_template && (ch == 't' || ch == 'T'));
+}
+
+static int raw_letter(Py_UCS4 ch) {
+    return ch == 'r' || ch == 'R';
+}
+
+/* Match (?<!\\w)(?:[fF][rR]?|[rR][fF])(?=['"])
+ * and, optionally, the corresponding template-string prefix. The masked
+ * segment must contain the same prefix outside comments and literals.
+ * Only prefix discovery is native; CPython tokenizes the actual literal. */
+static PyObject *native_formatted_start(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *segment, *mask;
+    int allow_template;
+    if (!PyArg_ParseTuple(args, "UUp:formatted_start", &segment, &mask, &allow_template)) return NULL;
+    Py_ssize_t n = PyUnicode_GET_LENGTH(segment);
+    if (PyUnicode_GET_LENGTH(mask) != n) {
+        PyErr_SetString(PyExc_ValueError, "segment and mask lengths must match");
+        return NULL;
+    }
+    int kind = PyUnicode_KIND(segment), mk = PyUnicode_KIND(mask);
+    const void *data = PyUnicode_DATA(segment), *md = PyUnicode_DATA(mask);
+    for (Py_ssize_t i = 1; i < n; ++i) {
+        Py_UCS4 quote = PyUnicode_READ(kind, data, i);
+        if (quote != '\'' && quote != '"') continue;
+        Py_UCS4 prev = PyUnicode_READ(kind, data, i-1);
+        Py_ssize_t start = i-1;
+        if (format_letter(prev, allow_template)) {
+            if (i >= 2 && raw_letter(PyUnicode_READ(kind, data, i-2))) --start;
+        } else if (raw_letter(prev) && i >= 2 &&
+                   format_letter(PyUnicode_READ(kind, data, i-2), allow_template)) {
+            --start;
+        } else {
+            continue;
+        }
+        if (start > 0) {
+            Py_UCS4 before = PyUnicode_READ(kind, data, start-1);
+            if (before == '_' || Py_UNICODE_ISALNUM(before)) continue;
+        }
+        int visible = 1;
+        for (Py_ssize_t j = start; j < i; ++j) {
+            if (PyUnicode_READ(kind, data, j) != PyUnicode_READ(mk, md, j)) {
+                visible = 0;
+                break;
+            }
+        }
+        if (visible) return PyLong_FromSsize_t(start);
+    }
+    Py_RETURN_NONE;
+}
+
 static PyMethodDef methods[] = {
+    {"formatted_start", native_formatted_start, METH_VARARGS, "Find the first visible formatted-string prefix."},
     {"group_bounds", native_group_bounds, METH_O, "Locate outer balanced groups."},
     {"expression_separators", native_expression_separators, METH_O, "Locate top-level expression separators."},
     {"coalesce_positions", native_coalesce_positions, METH_O, "Locate top-level coalesce operators."},

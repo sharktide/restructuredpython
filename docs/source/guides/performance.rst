@@ -22,6 +22,12 @@ retaining the prior right-to-left diagnostic order. This avoids repeated
 copying of growing expressions. A report-only 5,000-stage rendering benchmark
 isolates assembly; it does not imply that CPython can parse 5,000 nested calls.
 
+On Python 3.12 and newer, the C scanner finds visible formatted-string
+prefixes using the same Unicode word-boundary rules as the reference regular
+expressions. Python's tokenizer still processes the full literal, including
+nested replacement fields and template strings where supported. This
+reduces regex work without changing formatted-string syntax.
+
 Optimization levels
 -------------------
 
