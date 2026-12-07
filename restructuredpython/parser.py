@@ -255,6 +255,15 @@ def _literal_end(lines, row, column):
     raise SyntaxError(f"Unterminated formatted string at line {row + 1}")
 
 
+def _formatted_start_python(segment, mask, allow_template):
+    candidates = list(_FSTRING_PREFIX.finditer(segment))
+    if allow_template:
+        candidates.extend(_TSTRING_PREFIX.finditer(segment))
+    candidate = next((match for match in sorted(candidates, key=lambda m: m.start())
+                      if mask[match.start():match.end()] == match.group()), None)
+    return candidate.start() if candidate is not None else None
+
+
 def _lex_source_line(lines, row, quote, literal_end):
     """Preserve complete formatted strings in mixed REPY/Python sources.
 
@@ -279,16 +288,12 @@ def _lex_source_line(lines, row, quote, literal_end):
             quote = None
         segment = line[offset:]
         mask, next_quote, comment = _lex_line(segment, quote)
-        candidates = list(_FSTRING_PREFIX.finditer(segment))
-        if _TSTRING_START is not None:
-            candidates.extend(_TSTRING_PREFIX.finditer(segment))
-        candidate = next((match for match in sorted(candidates, key=lambda m: m.start())
-                          if mask[match.start():match.end()] == match.group()), None)
+        candidate = _formatted_start(segment, mask, _TSTRING_START is not None)
         if candidate is None:
             parts.append(mask)
             return "".join(parts), next_quote, offset + comment, None
-        start = offset + candidate.start()
-        parts.append(mask[:candidate.start()])
+        start = offset + candidate
+        parts.append(mask[:candidate])
         # Mask the entire formatted literal, including its prefix. Continue
         # scanning ordinary code after the matching closing quote.
         literal_end = _literal_end(lines, row, start)
@@ -387,6 +392,7 @@ else:
 
 NATIVE_AVAILABLE = _native is not None
 _lex_line = _native.lex_line if NATIVE_AVAILABLE else _lex_line_python
+_formatted_start = _native.formatted_start if NATIVE_AVAILABLE else _formatted_start_python
 _depth_after = _native.depth_after if NATIVE_AVAILABLE else _depth_after_python
 _pipeline_positions = (
     _native.pipeline_positions if NATIVE_AVAILABLE else _pipeline_positions_python

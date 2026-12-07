@@ -54,6 +54,27 @@ class NativeParityTests(unittest.TestCase):
                     self.assertEqual(parser._native.depth_after(mask, depth),
                                      parser._depth_after_python(mask, depth))
 
+    def test_formatted_prefix_scanner(self):
+        rng = random.Random(826)
+        fixtures = ["", "f'x'", "FR\"x\"", "rf'x'", "t'x'", "tr'x'", "Rt'x'",
+                    "éfr'x'", "中f'x'", "😀f'x'", "_f'x'", "½f'x'",
+                    "a = 'f\"not a string\"'", "# f'comment'", "f'x' + t'y'",
+                    "rff'x'", "rrf'x'", "\ud800f'x'"]
+        alphabet = list("fFrRtT_'\"# abc\\") + ["😀", "é", "中", "½", "\0"]
+        fixtures.extend("".join(rng.choices(alphabet, k=rng.randrange(150)))
+                        for _ in range(3000))
+        for segment in fixtures:
+            for quote in (None, "'", '"""'):
+                mask, _, _ = parser._lex_line_python(segment, quote)
+                for allow_template in (False, True):
+                    expected = parser._formatted_start_python(segment, mask, allow_template)
+                    self.assertEqual(parser._native.formatted_start(segment, mask, allow_template),
+                                     expected, (repr(segment), quote, allow_template))
+        with self.assertRaises(ValueError):
+            parser._native.formatted_start("f'x'", "", True)
+        with self.assertRaises(TypeError):
+            parser._native.formatted_start(42, "", True)
+
     def test_native_expression_scans(self):
         rng = random.Random(625)
         fixtures = ["", "x??=y", "x ??? y", "x := 1", "x, y in data |> f",
@@ -86,7 +107,8 @@ class NativeParityTests(unittest.TestCase):
                             _pipeline_positions=parser._pipeline_positions_python,
                             _group_bounds=parser._group_bounds_python,
                             _expression_separators=parser._expression_separators_python,
-                            _coalesce_positions=parser._coalesce_positions_python):
+                            _coalesce_positions=parser._coalesce_positions_python,
+                            _formatted_start=parser._formatted_start_python):
             expected = parser.parse_repython(code)
         self.assertEqual(actual, expected)
         compile(actual, "<native-parity>", "exec")
