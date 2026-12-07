@@ -446,3 +446,120 @@ for x in bounds:
             cwd=output, capture_output=True, text=True,
             env={**os.environ, "REPY_PURE_PYTHON": "0"})
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_direct_c_range_validation(self):
+        from restructuredpython.direct_c import plan_direct_c
+        plan = plan_direct_c(b"def f(n):\n    total=0\n    for i in range(n):\n        total+=i\n    return total+0\n", "demo")
+        self.assertEqual(plan.range_functions, ("f",))
+        self.assertIn("_range_is_builtin", plan.c_source)
+        for source in (
+            b"def f(n):\n    total=0\n    for i in range(n):\n        total+=i\n    return i+0\n",
+            b"def f(n):\n    total=0\n    for n in range(n):\n        total+=n\n    return total+0\n",
+            b"def f(n,range):\n    total=0\n    for i in range(n):\n        total+=i\n    return total+0\n",
+            b"def f(n):\n    total=0\n    for i in range(n):\n        range=2\n        total+=i\n    return total+0\n",
+        ):
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                plan_direct_c(source, "demo")
+
+    @unittest.skipUnless(os.getenv("REPY_TEST_AOT") == "1", "AOT compiler CI only")
+    def test_direct_c_range_native_parity(self):
+        self.source.write_text(
+            "def total(start,stop,step):\n"
+            "    result=0\n    for i in range(start,stop,step):\n"
+            "        result+=i\n        stop-=1\n"
+            "    return result+0\n"
+            "def nested(n,m):\n    total=0\n"
+            "    for i in range(n):\n        for j in range(m):\n"
+            "            total+=i*j\n    return total+0\n", encoding="utf-8")
+        dest = self.root / "direct-range"
+        build_module(self.source, dest, backend="c")
+        program = r"""
+import demo, importlib, sys
+native = importlib.import_module(next(n for n in sys.modules if n.startswith('_repy_c_')))
+for args in [(0,10,1),(10,0,-2),(0,0,1),(5,-5,3),(2**63-2,2**63-1,2),
+             (2**90,2**90+3,1),(0,32769,1),(True,4,1)]:
+    assert demo.total(*args)==demo.total.__wrapped__(*args)
+assert native.total(0,10,1)==45
+assert native.total(10,0,-2)==30
+assert native.total(0,32769,1) is NotImplemented
+assert native.total(0,10,0) is NotImplemented
+try:
+    demo.total(0,10,0)
+except ValueError:
+    pass
+else:
+    raise AssertionError('missing step error')
+assert native.nested(4,7)==126
+assert demo.nested(181,181)==demo.nested.__wrapped__(181,181)
+seen=[]
+def fake(*args):
+    seen.append(args)
+    return [7,8]
+demo.range=fake
+assert demo.total(0,10,1)==15
+assert seen==[(0,10,1)]
+del demo.range
+assert demo.total(0,10,1)==45
+"""
+        result = subprocess.run([sys.executable, "-c", program], cwd=dest,
+                                capture_output=True, text=True,
+                                env={**os.environ, "REPY_PURE_PYTHON": "0"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+    def test_direct_c_inline_plan(self):
+        from restructuredpython.direct_c import plan_direct_c
+        plan = plan_direct_c(b"def square(x): return x*x\ndef f(x): return square(x)+1\n", "demo")
+        self.assertEqual(plan.dependencies, (("f", ("square",)),))
+        self.assertIn("long long inline", plan.c_source)
+        for source in (
+            b"def f(x): return f(x)+1\n",
+            b"def square(x): return x*x\ndef f(square): return square(1)+1\n",
+            b"def square(x): return x*x\ndef f(x): return square(x=x)+1\n",
+        ):
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                plan_direct_c(source, "demo")
+
+    @unittest.skipUnless(os.getenv("REPY_TEST_AOT") == "1", "AOT compiler CI only")
+    def test_direct_c_guarded_inlining_parity(self):
+        self.source.write_text(
+            "def square(x): return x*x\n"
+            "def weighted(values,scale):\n"
+            "    total=0\n    for x in values:\n"
+            "        total+=square(x)*scale\n    return total\n"
+            "def divide(x,y): return x//y\n"
+            "def scalar(x,y): return divide(x,y)+1\n",
+            encoding="utf-8")
+        dest = self.root / "direct-inline"
+        build_module(self.source, dest, backend="c")
+        program = r"""
+import demo, importlib, sys
+native = importlib.import_module(next(n for n in sys.modules if n.startswith('_repy_c_')))
+assert native.weighted([2,3],2)==26
+for values in ([],[1,2,3],[-1,-3],[2**90],[True,3],[2.5,3]):
+    assert demo.weighted(values,3)==demo.weighted.__wrapped__(values,3)
+assert native.scalar(-7,3)==-2
+try:
+    demo.scalar(1,0)
+except ZeroDivisionError:
+    pass
+else:
+    raise AssertionError('missing error')
+square=demo.square
+seen=[]
+def replacement(x):
+    seen.append(x)
+    return 7
+demo.square=replacement
+assert demo.weighted([2,3],2)==28
+assert seen==[2,3]
+demo.square=square
+assert demo.weighted([2,3],2)==26
+square.__wrapped__.__code__=(lambda x: x+10).__code__
+assert square(2)==12
+assert demo.weighted([2,3],2)==50
+"""
+        result = subprocess.run([sys.executable, "-c", program], cwd=dest,
+                                capture_output=True, text=True,
+                                env={**os.environ, "REPY_PURE_PYTHON": "0"})
+        self.assertEqual(result.returncode, 0, result.stderr)

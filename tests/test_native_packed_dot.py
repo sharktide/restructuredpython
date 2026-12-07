@@ -57,8 +57,21 @@ class NativePackedDotTests(unittest.TestCase):
         released=packed([1])
         released.release()
         self.assertIs(_native.dot_ints(a,released,zip),NotImplemented)
-        with self.assertRaises(ValueError):
-            self.dot(a,released)
+        # CPython releases differ in how zip propagates a released-view
+        # iterator error. Match the unoptimized loop on this interpreter.
+        def baseline(left, right):
+            total = 0
+            for x, y in zip(left, right):
+                total += x*y
+            return total
+        try:
+            baseline(a, released)
+        except (ValueError, SystemError) as expected:
+            with self.assertRaises(type(expected)) as actual:
+                self.dot(a, released)
+            self.assertEqual(str(actual.exception), str(expected))
+        else:
+            self.fail('Python baseline unexpectedly accepted released view')
 
     def test_maximum_native_length(self):
         n=32768
