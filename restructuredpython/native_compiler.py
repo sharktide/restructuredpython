@@ -354,10 +354,11 @@ def lower_native(source, marker):
     # Native wrappers are only supported at module scope: class/nested functions
     # may have class cells or closure semantics that this backend doesn't model.
     marked = []
+    module_nodes = set(tree.body)
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             if any(_name(dec, marker) for dec in node.decorator_list):
-                if node not in tree.body or not isinstance(node, ast.FunctionDef):
+                if node not in module_nodes or not isinstance(node, ast.FunctionDef):
                     raise SyntaxError("native=True requires a module-level synchronous function")
                 if len(node.decorator_list) != 1:
                     raise SyntaxError("Native functions cannot have additional decorators")
@@ -371,7 +372,8 @@ def lower_native(source, marker):
         raise SyntaxError("No eligible native function")
     digest = hashlib.sha256(source.encode('utf-8', errors='surrogatepass')).hexdigest()[:24]
     alias = f'_repy_native_dispatch_{digest}'
-    while alias in unicodedata.normalize('NFKC', source):
+    normalized = unicodedata.normalize('NFKC', source)
+    while alias in normalized:
         alias += '_'
     for node, kernel in marked:
         arguments = kernel if isinstance(kernel, tuple) else (kernel,)
@@ -427,22 +429,26 @@ def validate_native_bindings(source):
     if "_repy_native_dispatch_" not in source:
         return source
     tree = ast.parse(source)
-    imports = {}
+    imports = set()
+    allowed = set()
+    functions = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == "restructuredpython.native_runtime":
+        if (isinstance(node, ast.ImportFrom) and node.level == 0
+                and node.module == "restructuredpython.native_runtime"):
             for alias in node.names:
                 if alias.name == "native_function" and (alias.asname or "").startswith("_repy_native_dispatch_"):
-                    imports[alias.asname] = alias
+                    imports.add(alias.asname)
+                    allowed.add(alias)
+        elif isinstance(node, ast.FunctionDef):
+            functions.append(node)
     if not imports:
         return source
-    allowed = set(imports.values())
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef):
-            for dec in node.decorator_list:
-                if (isinstance(dec, ast.Call) and isinstance(dec.func, ast.Name)
-                        and dec.func.id in imports and _valid_kernel_arguments(dec.args)
-                        and not dec.keywords):
-                    allowed.add(dec.func)
+    for node in functions:
+        for dec in node.decorator_list:
+            if (isinstance(dec, ast.Call) and isinstance(dec.func, ast.Name)
+                    and dec.func.id in imports and _valid_kernel_arguments(dec.args)
+                    and not dec.keywords):
+                allowed.add(dec.func)
     for node in ast.walk(tree):
         if node in allowed:
             continue
@@ -457,14 +463,6 @@ def validate_native_bindings(source):
             names = [node.arg]
         elif isinstance(node, ast.alias):
             names = [node.asname or node.name.split(".")[0]]
-            if (node.name == "native_function" and node.asname in imports):
-                # Identical generated imports across included files are safe.
-                if node in imports.values():
-                    continue
-                if any(isinstance(parent, ast.ImportFrom)
-                       and parent.module == "restructuredpython.native_runtime"
-                       and node in parent.names for parent in ast.walk(tree)):
-                    continue
         elif isinstance(node, (ast.Global, ast.Nonlocal)):
             names = node.names
         else:
