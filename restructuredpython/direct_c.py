@@ -60,12 +60,14 @@ class DirectPlan:
     c_source: str
     functions: tuple[tuple[str, int], ...]
     range_functions: tuple[str, ...] = ()
+    dependencies: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
     def wrapper(self, original: bytes) -> bytes:
         # The input was validated as Python; this suffix contains ASCII only.
         alias = self.companion + "_bind"
         names = repr(self.functions)
-        extra = ", " + repr(self.range_functions) if self.range_functions else ""
+        extra = (", " + repr(self.range_functions) + ", " + repr(self.dependencies)
+                 if self.dependencies else ", " + repr(self.range_functions) if self.range_functions else "")
         suffix = (
             "\nfrom restructuredpython.direct_c import bind_module as " + alias + "\n"
             + alias + "(globals(), " + repr(self.companion) + ", " + names + extra + ")\n"
@@ -86,7 +88,7 @@ def _name(node, value):
 
 
 class _Emitter:
-    def __init__(self, names):
+    def __init__(self, names, helpers=None):
         self.names = names
         self.lines = []
         self.count = 0
@@ -95,6 +97,8 @@ class _Emitter:
         self.expressions = {}
         self.has_loops = False
         self.has_range = False
+        self.helpers = helpers or {}
+        self.dependencies = set()
 
     def condition(self, node, depth=0):
         self.count += 1
@@ -232,6 +236,29 @@ class _Emitter:
             return self.names[node.id]
         if isinstance(node, ast.Constant) and type(node.value) is int and -2**31 <= node.value < 2**31:
             return f"({node.value}LL)"
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in self.helpers:
+            helper = node.func.id
+            parameters, body = self.helpers[helper]
+            if node.keywords or len(node.args) != len(parameters):
+                raise ValueError("Direct C inline call requires exact positional arity")
+            arguments = [self.expression(arg, depth+1) for arg in node.args]
+            # Argument evaluation occurs once, in source order. The helper
+            # contains no calls, assignments, external names or side effects.
+            tag = f"inline{self.count}_{len(self.lines)}"
+            bindings = {}
+            for i, (name, value) in enumerate(zip(parameters, arguments)):
+                storage = f"{tag}_{i}"
+                self.lines.append(f"long long {storage} = {value};")
+                bindings[name] = storage
+            self.dependencies.add(helper)
+            previous = self.names
+            self.names = bindings
+            self.expressions.clear()
+            try:
+                return self.expression(body, depth+1)
+            finally:
+                self.names = previous
+                self.expressions.clear()
         if isinstance(node, ast.IfExp):
             # Branch-local temporaries cannot be shared across C scopes.
             self.expressions.clear()
@@ -271,7 +298,7 @@ class _Emitter:
         return temp
 
 
-def _function(fn, index):
+def _function(fn, index, helpers):
     args = fn.args
     if (fn.decorator_list or getattr(fn, "type_params", ()) or fn.returns is not None
             or args.posonlyargs or args.kwonlyargs or args.vararg or args.kwarg or args.defaults
@@ -307,7 +334,12 @@ def _function(fn, index):
     bindings = {name: f"a{i}" for i, name in enumerate(names) if not reduction or i != 0}
     if reduction:
         bindings[item] = "item"
-    emitter = _Emitter(bindings)
+    local_names = set(names)
+    local_names.update(node.id for node in ast.walk(fn)
+                       if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store))
+    visible_helpers = {name: helper for name, helper in helpers.items()
+                       if name not in local_names and name != fn.name}
+    emitter = _Emitter(bindings, visible_helpers)
     if not reduction:
         emitter.statements(body[:-1])
     if emitter.has_range and ('range' in names or any(isinstance(node, ast.Name) and node.id == 'range'
@@ -342,7 +374,32 @@ def _function(fn, index):
     else:
         lines += ["if (PyErr_CheckSignals() < 0) return NULL;", f"return PyLong_FromLongLong({result});"]
     lines += ["}"]
-    return "\n".join(lines), len(names), emitter.has_range
+    return "\n".join(lines), len(names), emitter.has_range, tuple(sorted(emitter.dependencies))
+
+
+def _inline_candidates(body):
+    """Select only single-return arithmetic helpers; no recursive expansion."""
+    result = {}
+    for fn in body:
+        if not isinstance(fn, ast.FunctionDef):
+            continue
+        statements = _body(fn)
+        if len(statements) != 1 or not isinstance(statements[0], ast.Return):
+            continue
+        value = statements[0].value
+        if not isinstance(value, (ast.BinOp, ast.UnaryOp)):
+            continue
+        args = fn.args
+        if (fn.decorator_list or getattr(fn, "type_params", ()) or fn.returns is not None
+                or args.posonlyargs or args.kwonlyargs or args.vararg or args.kwarg or args.defaults
+                or not 1 <= len(args.args) <= MAX_ARGS or any(a.annotation is not None for a in args.args)):
+            continue
+        names = tuple(arg.arg for arg in args.args)
+        if any(isinstance(node, ast.Call) or (isinstance(node, ast.Name) and node.id not in names)
+               for node in ast.walk(value)):
+            continue
+        result[fn.name] = (names, value)
+    return result
 
 
 def plan_direct_c(source: bytes, module: str) -> DirectPlan:
@@ -359,14 +416,17 @@ def plan_direct_c(source: bytes, module: str) -> DirectPlan:
         body = body[1:]
     if not 1 <= len(body) <= MAX_FUNCTIONS:
         raise ValueError("Direct C requires 1–64 functions in a dedicated module")
-    functions, code, methods, range_functions = [], [_PREAMBLE], [], []
+    functions, code, methods, range_functions, dependencies = [], [_PREAMBLE], [], [], []
+    helpers = _inline_candidates(body)
     seen = set()
     for index, fn in enumerate(body):
         if (not isinstance(fn, ast.FunctionDef) or not fn.name.isascii()
                 or fn.name.startswith("_") or fn.name in seen or fn.name == "globals"):
             raise ValueError("Direct C accepts only distinct public ASCII function definitions")
         seen.add(fn.name)
-        compiled, arity, has_range = _function(fn, index)
+        compiled, arity, has_range, calls = _function(fn, index, helpers)
+        if calls:
+            dependencies.append((fn.name, calls))
         if has_range:
             range_functions.append(fn.name)
         functions.append((fn.name, arity))
@@ -383,10 +443,10 @@ def plan_direct_c(source: bytes, module: str) -> DirectPlan:
     code += ["static PyMethodDef methods[] = {", *methods, "    {NULL, NULL, 0, NULL}", "};",
              f'static struct PyModuleDef module = {{PyModuleDef_HEAD_INIT, "{companion}", NULL, -1, methods}};',
              f"PyMODINIT_FUNC PyInit_{companion}(void) {{ return PyModule_Create(&module); }}"]
-    return DirectPlan(companion, "\n".join(code) + "\n", tuple(functions), tuple(range_functions))
+    return DirectPlan(companion, "\n".join(code) + "\n", tuple(functions), tuple(range_functions), tuple(dependencies))
 
 
-def bind_module(namespace, companion, functions, range_functions=()):
+def bind_module(namespace, companion, functions, range_functions=(), dependencies=()):
     """Bind a trusted companion to its original Python functions."""
     if os.environ.get("REPY_PURE_PYTHON") == "1":
         return
@@ -397,13 +457,28 @@ def bind_module(namespace, companion, functions, range_functions=()):
             raise
         return
     monitoring = getattr(sys, "monitoring", None)
+    original_functions = {name: namespace[name] for name, _ in functions}
+    original_codes = {name: fn.__code__ for name, fn in original_functions.items()}
+    wrappers = {}
+    wrapper_codes = {}
+    calls_by_name = dict(dependencies)
 
-    def bind(original, implementation, arity, uses_range):
+    def bind(original, implementation, arity, uses_range, calls):
+        original_code = original.__code__
         @functools.wraps(original)
         def call(*args, **kwargs):
-            if (kwargs or len(args) != arity or sys.gettrace() is not None or sys.getprofile() is not None
+            if (original.__code__ is not original_code or kwargs or len(args) != arity or sys.gettrace() is not None or sys.getprofile() is not None
                     or (monitoring is not None and any(monitoring.get_tool(i) is not None for i in range(6)))):
                 return original(*args, **kwargs)
+            if calls:
+                if type(original.__globals__) is not dict:
+                    return original(*args)
+                for name in calls:
+                    expected = wrappers[name]
+                    if (original.__globals__.get(name) is not expected
+                            or expected.__code__ is not wrapper_codes[name]
+                            or original_functions[name].__code__ is not original_codes[name]):
+                        return original(*args)
             if uses_range:
                 if type(original.__globals__) is not dict or type(original.__builtins__) is not dict:
                     return original(*args)
@@ -416,4 +491,8 @@ def bind_module(namespace, companion, functions, range_functions=()):
         return call
 
     for name, arity in functions:
-        namespace[name] = bind(namespace[name], getattr(native, name), arity, name in range_functions)
+        wrapper = bind(original_functions[name], getattr(native, name), arity,
+                       name in range_functions, calls_by_name.get(name, ()))
+        wrappers[name] = wrapper
+        wrapper_codes[name] = wrapper.__code__
+    namespace.update(wrappers)
