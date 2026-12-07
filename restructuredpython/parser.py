@@ -185,8 +185,14 @@ def _lex_line_python(line, quote=None):
     return "".join(mask), quote, comment
 
 
+_BRACKET_TOKEN = re.compile(r"[()\[\]{}]")
+_SEPARATOR_TOKEN = re.compile(r"[()\[\]{},;:]")
+_COALESCE_TOKEN = re.compile(r"[()\[\]{}?]")
+
+
 def _depth_after_python(mask, depth=0):
-    for char in mask:
+    for match in _BRACKET_TOKEN.finditer(mask):
+        char = match.group()
         if char in "([{":
             depth += 1
         elif char in ")]}":
@@ -256,13 +262,15 @@ def _literal_end(lines, row, column):
     raise SyntaxError(f"Unterminated formatted string at line {row + 1}")
 
 
+_FORMATTED_PREFIX = re.compile(r"(?<!\w)(?:[fFtT][rR]?|[rR][fFtT])(?=['\"])")
+
+
 def _formatted_start_python(segment, mask, allow_template):
-    candidates = list(_FSTRING_PREFIX.finditer(segment))
-    if allow_template:
-        candidates.extend(_TSTRING_PREFIX.finditer(segment))
-    candidate = next((match for match in sorted(candidates, key=lambda m: m.start())
-                      if mask[match.start():match.end()] == match.group()), None)
-    return candidate.start() if candidate is not None else None
+    pattern = _FORMATTED_PREFIX if allow_template else _FSTRING_PREFIX
+    for match in pattern.finditer(segment):
+        if mask[match.start():match.end()] == match.group():
+            return match.start()
+    return None
 
 
 def _lex_source_line(lines, row, quote, literal_end):
@@ -435,7 +443,8 @@ _FOR_PREFIX = re.compile(r"\s*(?:async\s+)?for\b")
 def _group_bounds_python(mask):
     stack = []
     groups = []
-    for index, char in enumerate(mask):
+    for match in _BRACKET_TOKEN.finditer(mask):
+        index, char = match.start(), match.group()
         if char in _PAIRS:
             stack.append((index, _PAIRS[char]))
         elif stack and char == stack[-1][1]:
@@ -448,7 +457,8 @@ def _group_bounds_python(mask):
 def _expression_separators_python(mask):
     depth = 0
     separators = []
-    for index, char in enumerate(mask):
+    for match in _SEPARATOR_TOKEN.finditer(mask):
+        index, char = match.start(), match.group()
         if char in _PAIRS:
             depth += 1
         elif char in _PAIRS.values():
@@ -463,7 +473,8 @@ def _expression_separators_python(mask):
 def _coalesce_positions_python(mask):
     depth = 0
     positions = []
-    for i, char in enumerate(mask):
+    for match in _COALESCE_TOKEN.finditer(mask):
+        i, char = match.start(), match.group()
         if char in _PAIRS:
             depth += 1
         elif char in _PAIRS.values():
