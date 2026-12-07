@@ -9,8 +9,18 @@
 #include <Python.h>
 #include <math.h>
 #include <string.h>
-#include <string.h>
 #include <limits.h>
+#include <stdint.h>
+
+/* Only baseline instructions on the selected 64-bit target. No AVX or
+ * runtime CPU assumptions beyond the compiler's target architecture. */
+#if !defined(REPY_DISABLE_SIMD) && (defined(__x86_64__) || defined(_M_X64)) && (defined(__SSE2__) || defined(_M_X64))
+#include <emmintrin.h>
+#define REPY_BYTE_SSE2 1
+#elif !defined(REPY_DISABLE_SIMD) && defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+#include <arm_neon.h>
+#define REPY_BYTE_NEON 1
+#endif
 
 static int is_open(Py_UCS4 c) {
     return c == '(' || c == '[' || c == '{';
@@ -313,6 +323,60 @@ static PyObject *native_sum_lengths(PyObject *self, PyObject *value) {
 #define BYTE_KERNEL_CHUNK (256 * 1024)
 #define BYTE_KERNEL_GIL_THRESHOLD (64 * 1024)
 
+
+/* The caller passes a bounded chunk of immutable bytes. Count and sum
+ * share the vector loop. Use only full 16-byte loads, then scalar tails.
+ * memcpy avoids alignment and pointer-aliasing assumptions. */
+static unsigned long long byte_chunk(const unsigned char *data, Py_ssize_t count,
+                                      int counting, unsigned char target) {
+    Py_ssize_t i = 0;
+    unsigned long long total = 0;
+#if defined(REPY_BYTE_SSE2)
+    __m128i accum = _mm_setzero_si128();
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i one = _mm_set1_epi8(1);
+    const __m128i needle = _mm_set1_epi8((char)target);
+    for (; count - i >= 16; i += 16) {
+        __m128i v;
+        memcpy(&v, data + i, sizeof(v));
+        if (counting) v = _mm_and_si128(_mm_cmpeq_epi8(v, needle), one);
+        accum = _mm_add_epi64(accum, _mm_sad_epu8(v, zero));
+    }
+    uint64_t lanes[2];
+    memcpy(lanes, &accum, sizeof(lanes));
+    total = lanes[0] + lanes[1];
+#elif defined(REPY_BYTE_NEON)
+    uint32x4_t accum = vdupq_n_u32(0);
+    const uint8x16_t needle = vdupq_n_u8(target);
+    const uint8x16_t one = vdupq_n_u8(1);
+    /* Maximum chunk is 256 KiB; even all-255 inputs fit uint32 lanes. */
+    for (; count - i >= 16; i += 16) {
+        uint8x16_t v = vld1q_u8(data + i);
+        if (counting) v = vandq_u8(vceqq_u8(v, needle), one);
+        accum = vpadalq_u16(accum, vpaddlq_u8(v));
+    }
+    total = vaddvq_u32(accum);
+#endif
+    if (counting) {
+        for (; i < count; ++i) total += data[i] == target;
+    } else {
+        for (; i < count; ++i) total += data[i];
+    }
+    return total;
+}
+
+static PyObject *native_byte_kernel_backend(PyObject *self, PyObject *ignored) {
+    (void)self;
+    (void)ignored;
+#if defined(REPY_BYTE_SSE2)
+    return PyUnicode_FromString("sse2");
+#elif defined(REPY_BYTE_NEON)
+    return PyUnicode_FromString("neon");
+#else
+    return PyUnicode_FromString("scalar");
+#endif
+}
+
 static PyObject *sum_bytes(PyObject *value) {
     Py_ssize_t n = PyBytes_GET_SIZE(value);
     if (n > MAX_BYTE_KERNEL_SIZE) Py_RETURN_NOTIMPLEMENTED;
@@ -324,10 +388,10 @@ static PyObject *sum_bytes(PyObject *value) {
         unsigned long long part = 0;
         if (count >= BYTE_KERNEL_GIL_THRESHOLD) {
             Py_BEGIN_ALLOW_THREADS
-            for (Py_ssize_t i = 0; i < count; ++i) part += data[offset+i];
+            part = byte_chunk(data + offset, count, 0, 0);
             Py_END_ALLOW_THREADS
         } else {
-            for (Py_ssize_t i = 0; i < count; ++i) part += data[offset+i];
+            part = byte_chunk(data + offset, count, 0, 0);
         }
         total += part;
         offset += count;
@@ -356,10 +420,10 @@ static PyObject *native_count_byte(PyObject *self, PyObject *args) {
         Py_ssize_t part = 0;
         if (count >= BYTE_KERNEL_GIL_THRESHOLD) {
             Py_BEGIN_ALLOW_THREADS
-            for (Py_ssize_t i = 0; i < count; ++i) part += data[offset+i] == (unsigned char)target;
+            part = (Py_ssize_t)byte_chunk(data + offset, count, 1, (unsigned char)target);
             Py_END_ALLOW_THREADS
         } else {
-            for (Py_ssize_t i = 0; i < count; ++i) part += data[offset+i] == (unsigned char)target;
+            part = (Py_ssize_t)byte_chunk(data + offset, count, 1, (unsigned char)target);
         }
         total += part;
         offset += count;
@@ -861,6 +925,7 @@ static PyMethodDef methods[] = {
     {"sum_field_lengths", native_sum_field_lengths, METH_VARARGS, "Sum exact string field lengths."},
     {"sum_field_ints", native_sum_field_ints, METH_VARARGS, "Sum exact integer fields with overflow fallback."},
     {"sum_lengths", native_sum_lengths, METH_O, "Sum lengths of exact Unicode strings."},
+    {"byte_kernel_backend", native_byte_kernel_backend, METH_NOARGS, "Report the compiled byte kernel backend."},
     {"count_byte", native_count_byte, METH_VARARGS, "Count an integer byte in immutable bytes."},
     {"sum_ints", native_sum_ints, METH_O, "Guarded signed integer reduction."},
     {"contains_any", native_contains_any, METH_VARARGS, "Ordered Unicode substring search."},
