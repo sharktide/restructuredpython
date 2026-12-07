@@ -45,6 +45,12 @@ lowering stage. The public compiler resolves the source path/root and normalizes
 newlines once per top-level parse; public include splitting, root confinement,
 mode validation and source-map provenance remain intact.
 
+Large tuple-unpacking `for` targets use one word-boundary scan instead of
+repeated regular expression searches over growing prefixes. Pipeline placeholder
+lookup uses bounded string searches instead of allocating a list of every
+placeholder. Nested-only rewrites skip the outer separator pass when no
+operators remain. The report-only benchmark isolates the target filter.
+
 Optimization levels
 -------------------
 

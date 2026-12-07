@@ -480,12 +480,11 @@ def _pipeline_parts(callable_expr):
         return callable_expr + "(", ")"
     # Use the source lexer, not raw replacement: ? in strings is data.
     mask, _, _, _ = _lex_source_line([callable_expr], 0, None, None)
-    positions = [i for i, char in enumerate(mask) if char == "?"]
-    if not positions:
+    position = mask.find("?")
+    if position < 0:
         return callable_expr + "(", ")"
-    if len(positions) != 1:
+    if mask.find("?", position + 1) >= 0:
         raise SyntaxError("A pipeline call requires exactly one ? placeholder")
-    position = positions[0]
     marker = marker_name(callable_expr)
     marked = callable_expr[:position] + marker + callable_expr[position + 1:]
     try:
@@ -576,6 +575,16 @@ def _lower_segment(text, mask, *, statement=False):
     return prefix + value + text[end:]
 
 
+def _filter_for_separators(mask, separators):
+    """Keep tuple target commas out of the expression separator list."""
+    # Every candidate separator is punctuation. A word-boundary match in
+    # mask[:index] therefore exists exactly when the first full match ends
+    # at or before index. Scan once rather than rescan growing prefixes.
+    target = re.search(r"\bin\b", mask)
+    end = target.end() if target is not None else len(mask) + 1
+    return [index for index in separators if mask[index] != "," or index >= end]
+
+
 def _lower_group(text, mask, *, statement=False, nesting=0, coalesce=False):
     """Lower pipelines inside balanced bracket groups before their parent.
 
@@ -612,11 +621,13 @@ def _lower_group(text, mask, *, statement=False, nesting=0, coalesce=False):
         mask_parts.append(mask[start:])
         text = "".join(text_parts)
         mask = "".join(mask_parts)
+        if "|>" not in mask and "??" not in mask:
+            return text
 
     # Separate expressions only at depth zero. Do not split a walrus operator.
     separators = _expression_separators(mask)
     if statement and _FOR_PREFIX.match(mask):
-        separators = [index for index in separators if mask[index] != "," or re.search(r"\bin\b", mask[:index])]
+        separators = _filter_for_separators(mask, separators)
     result = []
     start = 0
     for stop in [*separators, len(text)]:
