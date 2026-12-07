@@ -1,0 +1,229 @@
+"""Explicit, bounded integer-to-C AOT backend; no runtime compilation."""
+import ast
+import functools
+import hashlib
+import importlib
+import os
+import sys
+from dataclasses import dataclass
+
+MAX_SOURCE = 256 * 1024
+MAX_FUNCTIONS = 64
+MAX_NODES = 64
+MAX_DEPTH = 16
+MAX_ARGS = 8
+
+_PREAMBLE = """#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+#include <limits.h>
+
+static int add_i(long long a, long long b, long long *out) {
+    if ((b > 0 && a > LLONG_MAX-b) || (b < 0 && a < LLONG_MIN-b)) return 0;
+    *out = a+b; return 1;
+}
+static int sub_i(long long a, long long b, long long *out) {
+    if ((b > 0 && a < LLONG_MIN+b) || (b < 0 && a > LLONG_MAX+b)) return 0;
+    *out = a-b; return 1;
+}
+static int mul_i(long long a, long long b, long long *out) {
+    if (a < -2147483648LL || a > 2147483647LL ||
+        b < -2147483648LL || b > 2147483647LL) return 0;
+    *out = a*b; return 1;
+}
+static int divmod_i(long long a, long long b, long long *out, int mod) {
+    if (b == 0 || (a == LLONG_MIN && b == -1)) return 0;
+    long long q = a/b, r = a%b;
+    if (r && ((r < 0) != (b < 0))) { --q; r += b; }
+    *out = mod ? r : q; return 1;
+}
+static int exact_i(PyObject *obj, long long *out) {
+    if (!obj || !PyLong_CheckExact(obj)) return 0;
+    int overflow = 0;
+    *out = PyLong_AsLongLongAndOverflow(obj, &overflow);
+    if (PyErr_Occurred()) return -1;
+    return !overflow;
+}
+"""
+
+@dataclass(frozen=True)
+class DirectPlan:
+    companion: str
+    c_source: str
+    functions: tuple[tuple[str, int], ...]
+
+    def wrapper(self, original: bytes) -> bytes:
+        # The input was validated as Python; this suffix contains ASCII only.
+        alias = self.companion + "_bind"
+        names = repr(self.functions)
+        suffix = (
+            "\nfrom restructuredpython.direct_c import bind_module as " + alias + "\n"
+            + alias + "(globals(), " + repr(self.companion) + ", " + names + ")\n"
+            + "del " + alias + "\n"
+        )
+        return original + suffix.encode("ascii")
+
+
+def _body(fn):
+    body = fn.body
+    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and type(body[0].value.value) is str:
+        return body[1:]
+    return body
+
+
+def _name(node, value):
+    return isinstance(node, ast.Name) and node.id == value
+
+
+class _Emitter:
+    def __init__(self, names):
+        self.names = names
+        self.lines = []
+        self.count = 0
+
+    def expression(self, node, depth=0):
+        self.count += 1
+        if self.count > MAX_NODES or depth > MAX_DEPTH:
+            raise ValueError("Direct C expression budget exceeded")
+        if isinstance(node, ast.Name) and node.id in self.names:
+            return self.names[node.id]
+        if isinstance(node, ast.Constant) and type(node.value) is int and -2**31 <= node.value < 2**31:
+            return f"({node.value}LL)"
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+            value = self.expression(node.operand, depth+1)
+            a, b, helper = "0LL", value, "sub_i"
+        elif isinstance(node, ast.BinOp) and type(node.op) in (ast.Add, ast.Sub, ast.Mult, ast.FloorDiv, ast.Mod):
+            a = self.expression(node.left, depth+1)
+            b = self.expression(node.right, depth+1)
+            helper = {ast.Add: "add_i", ast.Sub: "sub_i", ast.Mult: "mul_i",
+                      ast.FloorDiv: "divmod_i", ast.Mod: "divmod_i"}[type(node.op)]
+        else:
+            raise ValueError("Direct C supports only parameter names and bounded integer arithmetic")
+        temp = f"v{self.count}_{len(self.lines)}"
+        self.lines.append(f"long long {temp};")
+        flag = ", 1" if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod) else ", 0"
+        extra = flag if helper == "divmod_i" else ""
+        self.lines.append(f"if (!{helper}({a}, {b}, &{temp}{extra})) Py_RETURN_NOTIMPLEMENTED;")
+        return temp
+
+
+def _function(fn, index):
+    args = fn.args
+    if (fn.decorator_list or getattr(fn, "type_params", ()) or fn.returns is not None
+            or args.posonlyargs or args.kwonlyargs or args.vararg or args.kwarg or args.defaults
+            or not 1 <= len(args.args) <= MAX_ARGS or any(a.annotation is not None for a in args.args)):
+        raise ValueError("Direct C functions require 1–8 simple unannotated parameters and no decorators")
+    names = [arg.arg for arg in args.args]
+    body = _body(fn)
+    reduction = len(body) == 3
+    if reduction:
+        init, loop, ret = body
+        if not (isinstance(init, ast.Assign) and len(init.targets) == 1
+                and isinstance(init.targets[0], ast.Name)
+                and isinstance(init.value, ast.Constant) and type(init.value.value) is int and init.value.value == 0
+                and isinstance(loop, ast.For) and isinstance(loop.target, ast.Name)
+                and _name(loop.iter, names[0]) and not loop.orelse and len(loop.body) == 1
+                and isinstance(ret, ast.Return)):
+            raise ValueError("Unsupported direct C reduction shape")
+        acc, item = init.targets[0].id, loop.target.id
+        update = loop.body[0]
+        if (acc in names or item in names or item == acc or not _name(ret.value, acc)
+                or not isinstance(update, ast.AugAssign) or not _name(update.target, acc)
+                or not isinstance(update.op, ast.Add)):
+            raise ValueError("Unsupported direct C reduction body")
+        expression = update.value
+    elif len(body) == 1 and isinstance(body[0], ast.Return):
+        expression = body[0].value
+        # Returning a parameter directly must preserve object identity.
+        if not isinstance(expression, (ast.BinOp, ast.UnaryOp)):
+            raise ValueError("Direct C scalar functions must return an arithmetic expression")
+    else:
+        raise ValueError("Direct C supports single-return functions or one sum reduction")
+    bindings = {name: f"a{i}" for i, name in enumerate(names) if not reduction or i != 0}
+    if reduction:
+        bindings[item] = "item"
+    emitter = _Emitter(bindings)
+    result = emitter.expression(expression)
+    lines = [f"static PyObject *fn{index}(PyObject *self, PyObject *args) {{",
+             "(void)self;", f"if (PyTuple_GET_SIZE(args) != {len(names)}) Py_RETURN_NOTIMPLEMENTED;",
+             "if (PyErr_CheckSignals() < 0) return NULL;", "int status;"]
+    for i in range(1 if reduction else 0, len(names)):
+        lines += [f"long long a{i};", f"status = exact_i(PyTuple_GET_ITEM(args, {i}), &a{i});",
+                  "if (status < 0) return NULL;", "if (!status) Py_RETURN_NOTIMPLEMENTED;"]
+    if reduction:
+        lines += ["PyObject *seq = PyTuple_GET_ITEM(args, 0);",
+                  "int is_list = PyList_CheckExact(seq);",
+                  "if (!is_list && !PyTuple_CheckExact(seq)) Py_RETURN_NOTIMPLEMENTED;",
+                  "Py_ssize_t n = is_list ? PyList_GET_SIZE(seq) : PyTuple_GET_SIZE(seq);",
+                  "if (n > 32768) Py_RETURN_NOTIMPLEMENTED;",
+                  "long long total = 0;",
+                  "for (Py_ssize_t i = 0; i < n; ++i) {",
+                  "long long item;",
+                  "status = exact_i(is_list ? PyList_GET_ITEM(seq, i) : PyTuple_GET_ITEM(seq, i), &item);",
+                  "if (status < 0) return NULL;", "if (!status) Py_RETURN_NOTIMPLEMENTED;"]
+    lines += emitter.lines
+    if reduction:
+        lines += [f"if (!add_i(total, {result}, &total)) Py_RETURN_NOTIMPLEMENTED;", "}",
+                  "if (PyErr_CheckSignals() < 0) return NULL;", "return PyLong_FromLongLong(total);"]
+    else:
+        lines += [f"return PyLong_FromLongLong({result});"]
+    lines += ["}"]
+    return "\n".join(lines), len(names)
+
+
+def plan_direct_c(source: bytes, module: str) -> DirectPlan:
+    if type(source) is not bytes:
+        raise TypeError("Direct C source must be bytes")
+    if len(source) > MAX_SOURCE:
+        raise ValueError("Direct C source exceeds 256 KiB")
+    if not module.isascii() or not module.isidentifier():
+        raise ValueError("Direct C currently requires a flat ASCII module name")
+    tree = ast.parse(source)
+    compile(tree, "<direct C input>", "exec")
+    body = tree.body
+    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and type(body[0].value.value) is str:
+        body = body[1:]
+    if not 1 <= len(body) <= MAX_FUNCTIONS:
+        raise ValueError("Direct C requires 1–64 functions in a dedicated module")
+    companion = "_repy_c_" + hashlib.sha256(module.encode("ascii") + b"\0" + source).hexdigest()[:32]
+    functions, code, methods = [], [_PREAMBLE], []
+    seen = set()
+    for index, fn in enumerate(body):
+        if (not isinstance(fn, ast.FunctionDef) or not fn.name.isascii()
+                or fn.name.startswith("_") or fn.name in seen or fn.name == "globals"):
+            raise ValueError("Direct C accepts only distinct public ASCII function definitions")
+        seen.add(fn.name)
+        compiled, arity = _function(fn, index)
+        functions.append((fn.name, arity))
+        code.append(compiled)
+        methods.append(f'    {{"{fn.name}", fn{index}, METH_VARARGS, NULL}},')
+    code += ["static PyMethodDef methods[] = {", *methods, "    {NULL, NULL, 0, NULL}", "};",
+             f'static struct PyModuleDef module = {{PyModuleDef_HEAD_INIT, "{companion}", NULL, -1, methods}};',
+             f"PyMODINIT_FUNC PyInit_{companion}(void) {{ return PyModule_Create(&module); }}"]
+    return DirectPlan(companion, "\n".join(code) + "\n", tuple(functions))
+
+
+def bind_module(namespace, companion, functions):
+    """Bind a trusted companion to its original Python functions."""
+    if os.environ.get("REPY_PURE_PYTHON") == "1":
+        return
+    try:
+        native = importlib.import_module(companion)
+    except ModuleNotFoundError as error:
+        if error.name != companion:
+            raise
+        return
+    monitoring = getattr(sys, "monitoring", None)
+
+    def bind(original, implementation, arity):
+        @functools.wraps(original)
+        def call(*args, **kwargs):
+            if (kwargs or len(args) != arity or sys.gettrace() is not None or sys.getprofile() is not None
+                    or (monitoring is not None and any(monitoring.get_tool(i) is not None for i in range(6)))):
+                return original(*args, **kwargs)
+            result = implementation(*args)
+            return original(*args) if result is NotImplemented else result
+        call.__repy_native_kernel__ = "direct_c"
+        return call
+
+    for name, arity in functions:
+        namespace[name] = bind(namespace[name], getattr(native, name), arity)

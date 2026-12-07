@@ -144,3 +144,68 @@ class AOTTests(unittest.TestCase):
         self.assertFalse(output.exists())
         paths = build_module(source, output, python_only=True, optimization=0)
         self.assertEqual(paths[0].read_bytes(), payload)
+
+
+    def test_direct_c_validation_and_source_only(self):
+        from restructuredpython.direct_c import plan_direct_c
+        source = b"def weighted(values, scale):\n    total = 0\n    for x in values:\n        total += x*x + scale*x - 7\n    return total\n"
+        plan = plan_direct_c(source, "demo")
+        self.assertIn("mul_i(", plan.c_source)
+        self.assertNotIn("scale", plan.c_source)
+        self.source.write_bytes(source)
+        output = self.root / "direct-python"
+        self.assertEqual(build_module(self.source, output, backend="c", python_only=True)[0].read_bytes(), source)
+        for invalid in (
+            b"import os\n", b"def f(x): return other(x)\n",
+            b"def f(x): return x.attr\n", b"def f(x): return x**2\n",
+            b"def f(x=1): return x+1\n", b"def f(x): return x\n",
+            b"def globals(x): return x+1\n", b"def f(x): return x+1\ndef f(x): return x+2\n",
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                plan_direct_c(invalid, "demo")
+
+    @unittest.skipUnless(os.getenv("REPY_TEST_AOT") == "1", "AOT compiler CI only")
+    def test_direct_c_binary_and_python_fallback(self):
+        self.source.write_text(
+            "def weighted(values, scale):\n"
+            "    total = 0\n"
+            "    for x in values:\n        total += x*x + scale*x - 7\n"
+            "    return total\n"
+            "def scalar(a, b):\n    return a//b + a%b\n", encoding="utf-8")
+        dest = self.root / "direct"
+        paths = build_module(self.source, dest, backend="c")
+        program = r"""
+import demo, os, random, sys
+enabled = os.environ.get('EXPECT_NATIVE') == '1'
+assert hasattr(demo.weighted, '__repy_native_kernel__') == enabled
+rng = random.Random(5)
+for data in ([], [True, False], [2**80], [-2**63], [1.5], [rng.randrange(-3000, 3000) for _ in range(4096)]):
+    for scale in (3, -7, 2**80):
+        assert demo.weighted(data, scale) == sum(x*x+scale*x-7 for x in data)
+assert demo.weighted(iter([1, 2]), 3) == 0
+assert demo.weighted([1, 2], scale=3) == 0
+for a, b in [(-13, 7), (13, -7), (-2**63, -1), (2**90, 3)]:
+    assert demo.scalar(a,b) == a//b+a%b
+try:
+    demo.scalar(1,0)
+except ZeroDivisionError:
+    pass
+else:
+    raise AssertionError('expected ZeroDivisionError')
+if enabled:
+    import importlib
+    module = importlib.import_module(next(n for n in sys.modules if n.startswith('_repy_c_')))
+    assert module.weighted([1,2], 3) == 0
+    assert module.scalar(1,0) is NotImplemented
+    assert module.scalar(1) is NotImplemented
+    assert module.scalar(True, 2) is NotImplemented
+"""
+        def run(expect, pure):
+            result = subprocess.run([sys.executable, "-c", program], cwd=dest,
+                env={**os.environ, "EXPECT_NATIVE": str(int(expect)), "REPY_PURE_PYTHON": str(int(pure))},
+                capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        run(True, False)
+        run(False, True)
+        paths[1].unlink()
+        run(False, False)
