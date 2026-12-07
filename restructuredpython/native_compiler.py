@@ -99,6 +99,58 @@ def _recognize_fused_fields(body, parameter):
     return ("sum_field_pair_ints", tuple(fields))
 
 
+# Postfix IR: (opcode, operand) pairs. Only a bounded integer grammar.
+_EXPR_OPS = {ast.Add: 2, ast.Sub: 3, ast.Mult: 4}
+_MAX_EXPR_INSTRUCTIONS = 32
+
+
+def _integer_expression(node, item):
+    program = []
+    def emit(expr, depth=0):
+        if depth > 16 or len(program) >= _MAX_EXPR_INSTRUCTIONS:
+            return False
+        if _name(expr, item):
+            program.append((0, 0))
+        elif isinstance(expr, ast.Constant) and type(expr.value) is int and -(2**31) <= expr.value < 2**31:
+            program.append((1, expr.value))
+        elif isinstance(expr, ast.BinOp) and type(expr.op) in _EXPR_OPS:
+            if not emit(expr.left, depth+1) or not emit(expr.right, depth+1):
+                return False
+            program.append((_EXPR_OPS[type(expr.op)], 0))
+        elif isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.USub):
+            if not emit(expr.operand, depth+1):
+                return False
+            program.append((5, 0))
+        else:
+            return False
+        return len(program) <= _MAX_EXPR_INSTRUCTIONS
+    if emit(node) and any(op == 0 for op, _ in program):
+        return tuple(value for pair in program for value in pair)
+    return None
+
+
+def valid_integer_program(program):
+    if type(program) is not tuple or not 2 <= len(program) <= 64 or len(program) % 2:
+        return False
+    depth = 0
+    seen_item = False
+    for op, arg in zip(program[::2], program[1::2]):
+        if type(op) is not int or type(arg) is not int:
+            return False
+        if op == 0 and arg == 0:
+            depth += 1
+            seen_item = True
+        elif op == 1 and -(2**31) <= arg < 2**31:
+            depth += 1
+        elif op in (2, 3, 4) and arg == 0 and depth >= 2:
+            depth -= 1
+        elif op == 5 and arg == 0 and depth >= 1:
+            pass
+        else:
+            return False
+    return depth == 1 and seen_item
+
+
 def recognize(fn):
     """Return a kernel ID for a structurally identical supported function."""
     args = fn.args
@@ -129,6 +181,9 @@ def recognize(fn):
                 field = _record_field(update.value, item)
                 if field is not None:
                     return ("sum_field_ints", field)
+                program = _integer_expression(update.value, item)
+                if program is not None:
+                    return ("sum_integer_expression", program)
                 call = update.value
                 if (isinstance(call, ast.Call) and _name(call.func, "len")
                         and len(call.args) == 1 and not call.keywords
@@ -210,6 +265,13 @@ def _valid_kernel_arguments(args):
         return False
     if args[0].value in {"sum_lengths", "sum_ints", "contains_any"}:
         return len(args) == 1
+    if args[0].value == "sum_integer_expression":
+        if len(args) != 2 or not isinstance(args[1], ast.Tuple):
+            return False
+        try:
+            return valid_integer_program(ast.literal_eval(args[1]))
+        except (ValueError, SyntaxError):
+            return False
     return (args[0].value in {"sum_field_lengths", "sum_field_ints", "sum_field_pair_ints"} and len(args) == 2
             and ((isinstance(args[1], ast.Constant) and _valid_record_field(args[1].value))
                  or (isinstance(args[1], ast.Tuple)
