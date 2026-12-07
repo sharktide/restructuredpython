@@ -22,7 +22,7 @@ else:
 def native_function(kernel, field=None):
     record_kernel = kernel in {"sum_field_lengths", "sum_field_ints", "sum_field_pair_ints"}
     expression_kernel = kernel in {"sum_integer_expression", "map_integer_expression", "filter_integer_expression"}
-    if kernel not in {"sum_floats", "map_integer_expression", "filter_integer_expression", "count_byte", "sum_integer_expression", "sum_lengths", "sum_ints", "contains_any", "sum_field_lengths", "sum_field_ints", "sum_field_pair_ints"}:
+    if kernel not in {"dot_ints", "sum_floats", "map_integer_expression", "filter_integer_expression", "count_byte", "sum_integer_expression", "sum_lengths", "sum_ints", "contains_any", "sum_field_lengths", "sum_field_ints", "sum_field_pair_ints"}:
         raise ValueError(f"Unknown native kernel: {kernel}")
     if record_kernel and not _valid_record_field(field):
         raise ValueError("Native record kernels require one to four literal string fields of at most 128 characters each")
@@ -39,7 +39,7 @@ def native_function(kernel, field=None):
         implementation = getattr(_native, kernel, None)
         if implementation is None:
             return function
-        arity = 2 if kernel in {"contains_any", "count_byte"} else 1
+        arity = 2 if kernel in {"contains_any", "count_byte", "dot_ints"} else 1
 
         @functools.wraps(function)
         def call(*args, **kwargs):
@@ -51,7 +51,11 @@ def native_function(kernel, field=None):
             if kernel in {"sum_lengths", "sum_field_lengths"} and (_LEN is None or function.__globals__.get(
                     "len", function.__builtins__.get("len")) is not _LEN):
                 return function(*args)
-            result = implementation(args[0], field) if record_kernel or expression_kernel else implementation(*args)
+            if kernel == "dot_ints":
+                resolved_zip = function.__globals__.get("zip", function.__builtins__.get("zip"))
+                result = implementation(args[0], args[1], resolved_zip)
+            else:
+                result = implementation(args[0], field) if record_kernel or expression_kernel else implementation(*args)
             if result is NotImplemented:
                 return function(*args)
             return result

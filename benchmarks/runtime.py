@@ -11,6 +11,13 @@ import restructuredpython as repy
 
 REPY = """
 <OPTIMIZE native=True>
+def integer_dot(left, right):
+    total = 0
+    for x, y in zip(left, right):
+        total += x*y
+    return total
+
+<OPTIMIZE native=True>
 def sum_float_values(values):
     total = 0.0
     for x in values:
@@ -185,6 +192,13 @@ def baseline_floats(values):
     return total
 
 
+def baseline_dot(left, right):
+    total = 0
+    for x, y in zip(left, right):
+        total += x*y
+    return total
+
+
 def workloads():
     rng = random.Random(42)
     messages = ["synthetic prompt 😀 你好 " * rng.randrange(1, 20) for _ in range(4096)]
@@ -197,7 +211,9 @@ def workloads():
     floats = [value / 7.0 for value in tokens]
     buffer = memoryview(struct.pack("d" * len(floats), *floats)).cast("d")
     integers = memoryview(struct.pack("i" * len(tokens), *tokens)).cast("i")
+    weights = [rng.randrange(-100, 100) for _ in tokens]
     return [
+        ("integer_dot_product", baseline_dot, "integer_dot", (tokens, weights)),
         ("immutable_int32_buffer_sum", baseline_usage, "total_usage", (integers,)),
         ("float_list_sum", baseline_floats, "sum_float_values", (floats,)),
         ("immutable_float_buffer_sum", baseline_floats, "sum_float_values", (buffer,)),
