@@ -1196,6 +1196,28 @@ static int raw_letter(Py_UCS4 ch) {
  * and, optionally, the corresponding template-string prefix. The masked
  * segment must contain the same prefix outside comments and literals.
  * Only prefix discovery is native; CPython tokenizes the actual literal. */
+static Py_ssize_t formatted_prefix_at(int kind, const void *data, int mk,
+                                         const void *md, Py_ssize_t i, int allow_template) {
+    Py_UCS4 quote = PyUnicode_READ(kind, data, i);
+    if (quote != '\'' && quote != '"') return -1;
+    Py_UCS4 prev = PyUnicode_READ(kind, data, i-1);
+    Py_ssize_t start = i-1;
+    if (format_letter(prev, allow_template)) {
+        if (i >= 2 && raw_letter(PyUnicode_READ(kind, data, i-2))) --start;
+    } else if (raw_letter(prev) && i >= 2 &&
+               format_letter(PyUnicode_READ(kind, data, i-2), allow_template)) {
+        --start;
+    } else return -1;
+    if (start > 0) {
+        Py_UCS4 before = PyUnicode_READ(kind, data, start-1);
+        if (before == '_' || Py_UNICODE_ISALNUM(before)) return -1;
+    }
+    for (Py_ssize_t j = start; j < i; ++j) {
+        if (PyUnicode_READ(kind, data, j) != PyUnicode_READ(mk, md, j)) return -1;
+    }
+    return start;
+}
+
 static PyObject *formatted_start_impl(PyObject *segment, PyObject *mask, int allow_template) {
     Py_ssize_t n = PyUnicode_GET_LENGTH(segment);
     if (PyUnicode_GET_LENGTH(mask) != n) {
@@ -1205,30 +1227,8 @@ static PyObject *formatted_start_impl(PyObject *segment, PyObject *mask, int all
     int kind = PyUnicode_KIND(segment), mk = PyUnicode_KIND(mask);
     const void *data = PyUnicode_DATA(segment), *md = PyUnicode_DATA(mask);
     for (Py_ssize_t i = 1; i < n; ++i) {
-        Py_UCS4 quote = PyUnicode_READ(kind, data, i);
-        if (quote != '\'' && quote != '"') continue;
-        Py_UCS4 prev = PyUnicode_READ(kind, data, i-1);
-        Py_ssize_t start = i-1;
-        if (format_letter(prev, allow_template)) {
-            if (i >= 2 && raw_letter(PyUnicode_READ(kind, data, i-2))) --start;
-        } else if (raw_letter(prev) && i >= 2 &&
-                   format_letter(PyUnicode_READ(kind, data, i-2), allow_template)) {
-            --start;
-        } else {
-            continue;
-        }
-        if (start > 0) {
-            Py_UCS4 before = PyUnicode_READ(kind, data, start-1);
-            if (before == '_' || Py_UNICODE_ISALNUM(before)) continue;
-        }
-        int visible = 1;
-        for (Py_ssize_t j = start; j < i; ++j) {
-            if (PyUnicode_READ(kind, data, j) != PyUnicode_READ(mk, md, j)) {
-                visible = 0;
-                break;
-            }
-        }
-        if (visible) return PyLong_FromSsize_t(start);
+        Py_ssize_t start = formatted_prefix_at(kind, data, mk, md, i, allow_template);
+        if (start >= 0) return PyLong_FromSsize_t(start);
     }
     Py_RETURN_NONE;
 }
@@ -1239,6 +1239,103 @@ static PyObject *native_formatted_start(PyObject *self, PyObject *args) {
     int allow_template;
     if (!PyArg_ParseTuple(args, "UUp:formatted_start", &segment, &mask, &allow_template)) return NULL;
     return formatted_start_impl(segment, mask, allow_template);
+}
+
+static int ascii_identifier_start(Py_UCS4 ch) {
+    return ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+}
+
+/* A deliberately tiny subset of PEP 701/750: single-quoted ASCII text
+ * with optional {ASCII_identifier} fields. No escapes, triple quotes,
+ * conversions, format specs, debug syntax or nested expressions.
+ * Return None for everything else; CPython remains authoritative. */
+static Py_ssize_t simple_literal_end_at(int kind, const void *data, Py_ssize_t n,
+                                       Py_ssize_t start, int templates) {
+    Py_ssize_t i = start;
+    Py_UCS4 first = PyUnicode_READ(kind, data, i++);
+    if (format_letter(first, templates)) {
+        if (i < n && raw_letter(PyUnicode_READ(kind, data, i))) ++i;
+    } else if (raw_letter(first) && i < n && format_letter(PyUnicode_READ(kind, data, i), templates)) {
+        ++i;
+    } else return -1;
+    if (i >= n) return -1;
+    Py_UCS4 quote = PyUnicode_READ(kind, data, i++);
+    if (quote != '\'' && quote != '"') return -1;
+    if (n-i >= 2 && PyUnicode_READ(kind, data, i) == quote &&
+                    PyUnicode_READ(kind, data, i+1) == quote) return -1;
+    while (i < n) {
+        Py_UCS4 ch = PyUnicode_READ(kind, data, i++);
+        if (ch == quote) return i;
+        if (ch < 32 || ch > 126 || ch == '\\' || ch == '}') return -1;
+        if (ch == '{') {
+            if (i >= n || !ascii_identifier_start(PyUnicode_READ(kind, data, i))) return -1;
+            ++i;
+            while (i < n) {
+                ch = PyUnicode_READ(kind, data, i);
+                if (!(ascii_identifier_start(ch) || (ch >= '0' && ch <= '9'))) break;
+                ++i;
+            }
+            if (i >= n || PyUnicode_READ(kind, data, i++) != '}') return -1;
+        }
+    }
+    return -1;
+}
+
+static PyObject *native_simple_literal_end(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *line;
+    Py_ssize_t start;
+    int templates;
+    if (!PyArg_ParseTuple(args, "Unp:simple_literal_end", &line, &start, &templates)) return NULL;
+    Py_ssize_t n = PyUnicode_GET_LENGTH(line);
+    if (start < 0 || start >= n) {
+        PyErr_SetString(PyExc_ValueError, "literal start outside line");
+        return NULL;
+    }
+    Py_ssize_t end = simple_literal_end_at(PyUnicode_KIND(line), PyUnicode_DATA(line),
+                                           n, start, templates);
+    if (end < 0) Py_RETURN_NONE;
+    return PyLong_FromSsize_t(end);
+}
+
+/* A complete simple formatted literal is already masked by the ordinary
+ * quote scanner, except for its prefix. Validate that correspondence before
+ * masking it. Any complex or ambiguous literal leaves the whole line for
+ * the authoritative stateful Python path. Never change a partially accepted
+ * mask on failure. */
+static int mask_simple_formatted(PyObject *line, PyObject **mask_ptr, int templates) {
+    PyObject *mask = *mask_ptr;
+    Py_ssize_t n = PyUnicode_GET_LENGTH(line);
+    int kind = PyUnicode_KIND(line), mk = PyUnicode_KIND(mask);
+    const void *data = PyUnicode_DATA(line), *md = PyUnicode_DATA(mask);
+    void *changed = NULL;
+    for (Py_ssize_t i = 1; i < n; ++i) {
+        Py_ssize_t start = formatted_prefix_at(kind, data, mk, md, i, templates);
+        if (start < 0) continue;
+        Py_ssize_t end = simple_literal_end_at(kind, data, n, start, templates);
+        if (end < 0) goto unsupported;
+        /* The original ordinary mask must agree on every literal code unit.
+         * This excludes overlapping/malformed quote boundaries. */
+        for (Py_ssize_t j = i; j < end; ++j) {
+            if (PyUnicode_READ(mk, md, j) != ' ') goto unsupported;
+        }
+        if (mask_range(&changed, mask, n, start, i) < 0) {
+            PyMem_Free(changed);
+            return -1;
+        }
+        i = end - 1;
+    }
+    if (changed) {
+        PyObject *updated = PyUnicode_FromKindAndData(mk, changed, n);
+        PyMem_Free(changed);
+        if (!updated) return -1;
+        Py_DECREF(mask);
+        *mask_ptr = updated;
+    }
+    return 0;
+unsupported:
+    PyMem_Free(changed);
+    return 1;
 }
 
 /* Process independent complete lines in bounded batches. Stop BEFORE a
@@ -1291,14 +1388,13 @@ static PyObject *native_lex_batch(PyObject *self, PyObject *args) {
         /* An unchanged mask means no quote or comment was encountered.
          * There cannot be a formatted string prefix in such a line. */
         if (!special && formatted && mask != line) {
-            PyObject *candidate = formatted_start_impl(line, mask, templates);
-            if (!candidate) {
+            int status = mask_simple_formatted(line, &mask, templates);
+            if (status < 0) {
                 Py_DECREF(mask);
                 Py_DECREF(line);
                 goto error;
             }
-            special = candidate != Py_None;
-            Py_DECREF(candidate);
+            special = status;
         }
         if (special) {
             Py_DECREF(mask);
@@ -1334,57 +1430,6 @@ error:
     return NULL;
 }
 
-
-static int ascii_identifier_start(Py_UCS4 ch) {
-    return ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
-}
-
-/* A deliberately tiny subset of PEP 701/750: single-quoted ASCII text
- * with optional {ASCII_identifier} fields. No escapes, triple quotes,
- * conversions, format specs, debug syntax or nested expressions.
- * Return None for everything else; CPython remains authoritative. */
-static PyObject *native_simple_literal_end(PyObject *self, PyObject *args) {
-    (void)self;
-    PyObject *line;
-    Py_ssize_t start;
-    int templates;
-    if (!PyArg_ParseTuple(args, "Unp:simple_literal_end", &line, &start, &templates)) return NULL;
-    Py_ssize_t n = PyUnicode_GET_LENGTH(line);
-    if (start < 0 || start >= n) {
-        PyErr_SetString(PyExc_ValueError, "literal start outside line");
-        return NULL;
-    }
-    int kind = PyUnicode_KIND(line);
-    const void *data = PyUnicode_DATA(line);
-    Py_ssize_t i = start;
-    Py_UCS4 first = PyUnicode_READ(kind, data, i++);
-    if (format_letter(first, templates)) {
-        if (i < n && raw_letter(PyUnicode_READ(kind, data, i))) ++i;
-    } else if (raw_letter(first) && i < n && format_letter(PyUnicode_READ(kind, data, i), templates)) {
-        ++i;
-    } else Py_RETURN_NONE;
-    if (i >= n) Py_RETURN_NONE;
-    Py_UCS4 quote = PyUnicode_READ(kind, data, i++);
-    if (quote != '\'' && quote != '"') Py_RETURN_NONE;
-    if (n-i >= 2 && PyUnicode_READ(kind, data, i) == quote &&
-                    PyUnicode_READ(kind, data, i+1) == quote) Py_RETURN_NONE;
-    while (i < n) {
-        Py_UCS4 ch = PyUnicode_READ(kind, data, i++);
-        if (ch == quote) return PyLong_FromSsize_t(i);
-        if (ch < 32 || ch > 126 || ch == '\\' || ch == '}') Py_RETURN_NONE;
-        if (ch == '{') {
-            if (i >= n || !ascii_identifier_start(PyUnicode_READ(kind, data, i))) Py_RETURN_NONE;
-            ++i;
-            while (i < n) {
-                ch = PyUnicode_READ(kind, data, i);
-                if (!(ascii_identifier_start(ch) || (ch >= '0' && ch <= '9'))) break;
-                ++i;
-            }
-            if (i >= n || PyUnicode_READ(kind, data, i++) != '}') Py_RETURN_NONE;
-        }
-    }
-    Py_RETURN_NONE;
-}
 
 static PyMethodDef methods[] = {
     {"simple_literal_end", native_simple_literal_end, METH_VARARGS, "Find end of a restricted simple formatted literal."},

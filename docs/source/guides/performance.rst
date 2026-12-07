@@ -73,6 +73,14 @@ shared between sources, threads or builds. Plain stages bypass the cache.
 The report-only benchmark compares identical repeated-placeholder source
 with caching enabled and disabled.
 
+Native batches also accept complete simple formatted-string literals on
+Python 3.12+ (and template strings on 3.14+), using the same restricted
+literal-end scanner. The ordinary quote mask must agree with the entire
+literal, and only the visible prefix needs additional masking. If any
+formatted literal is complex or ambiguous, the entire line falls back to
+stateful CPython tokenization. The benchmark measures simple formatted
+source-line iteration independently.
+
 Optimization levels
 -------------------
 
