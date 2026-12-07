@@ -985,12 +985,72 @@ static PyObject *native_sum_floats(PyObject *self, PyObject *value) {
 }
 
 
+/* Only exact immutable byte-backed, contiguous native signed int32
+ * memoryviews. Export both buffers before borrowing their addresses. */
+static int get_dot_view(PyObject *value, Py_buffer *view) {
+    if (!PyMemoryView_Check(value)) return 0;
+    if (PyObject_GetBuffer(value, view, PyBUF_FORMAT | PyBUF_STRIDES) < 0) {
+        if (PyErr_ExceptionMatches(PyExc_ValueError) || PyErr_ExceptionMatches(PyExc_BufferError)) {
+            PyErr_Clear();
+            return 0;
+        }
+        return -1;
+    }
+    PyObject *base = PyMemoryView_GET_BASE(value);
+    if (!base || !PyBytes_CheckExact(base) || !view->readonly ||
+        !view->format || strcmp(view->format, "i") != 0 ||
+        sizeof(int) != 4 || view->itemsize != sizeof(int) ||
+        view->ndim != 1 || !PyBuffer_IsContiguous(view, 'C') ||
+        view->len < 0 || view->len % sizeof(int) || (view->len && !view->buf)) {
+        PyBuffer_Release(view);
+        return 0;
+    }
+    return 1;
+}
+
+static PyObject *dot_int_views(PyObject *a, PyObject *b) {
+    Py_buffer av, bv;
+    int status = get_dot_view(a, &av);
+    if (status < 0) return NULL;
+    if (!status) Py_RETURN_NOTIMPLEMENTED;
+    status = get_dot_view(b, &bv);
+    if (status <= 0) {
+        PyBuffer_Release(&av);
+        if (status < 0) return NULL;
+        Py_RETURN_NOTIMPLEMENTED;
+    }
+    Py_ssize_t n = av.len / sizeof(int), m = bv.len / sizeof(int);
+    if (m < n) n = m;
+    const unsigned char *left = (const unsigned char *)av.buf;
+    const unsigned char *right = (const unsigned char *)bv.buf;
+    long long total = 0;
+    int supported = n <= MAX_KERNEL_ITEMS;
+    if (supported) {
+        for (Py_ssize_t i = 0; i < n; ++i) {
+            int x, y;
+            memcpy(&x, left + i * sizeof(int), sizeof(int));
+            memcpy(&y, right + i * sizeof(int), sizeof(int));
+            long long product = (long long)x * (long long)y;
+            if (!checked_add(total, product, &total)) {
+                supported = 0;
+                break;
+            }
+        }
+    }
+    PyBuffer_Release(&bv);
+    PyBuffer_Release(&av);
+    if (!supported) Py_RETURN_NOTIMPLEMENTED;
+    if (PyErr_CheckSignals() < 0) return NULL;
+    return PyLong_FromLongLong(total);
+}
+
 static PyObject *native_dot_ints(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *a, *b, *zip_object;
     if (!PyArg_ParseTuple(args, "OOO:dot_ints", &a, &b, &zip_object)) return NULL;
     if (zip_object != (PyObject *)&PyZip_Type) Py_RETURN_NOTIMPLEMENTED;
     if (PyErr_CheckSignals() < 0) return NULL;
+    if (PyMemoryView_Check(a) && PyMemoryView_Check(b)) return dot_int_views(a, b);
     Py_ssize_t n = sequence_size(a), m = sequence_size(b);
     if (n < 0 || m < 0) Py_RETURN_NOTIMPLEMENTED;
     if (m < n) n = m;
