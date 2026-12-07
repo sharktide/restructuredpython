@@ -88,3 +88,4 @@ Reports contain relative filenames, function names and timings, not arguments.
    source-maps
    loop-fusion
    typed-aot
+   parallel-builds

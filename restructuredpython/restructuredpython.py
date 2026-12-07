@@ -14,6 +14,8 @@
 
 """Public compiler API and command-line entry points."""
 import argparse
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
 import fnmatch
 import os
 import shutil
@@ -318,7 +320,20 @@ def compile_file(filename, output=None, *, check=False, include_root=None,
     return target
 
 
-def compile_project(filename, *, mode=None, check=False, max_unroll=None, optimization=None, incremental=None):
+def _validate_workers(workers):
+    if type(workers) is not int or not 1 <= workers <= 16:
+        raise ValueError("workers must be an integer from 1 to 16")
+    return workers
+
+
+def _compile_project_source(task):
+    source, root, max_unroll, optimization = task
+    return _generate(source, include_root=root, max_unroll=max_unroll,
+                     optimization=optimization)[0]
+
+
+def compile_project(filename, *, mode=None, check=False, max_unroll=None,
+                    optimization=None, incremental=None, workers=None):
     """Compile sources relative to the directory containing the config."""
     config_path = Path(filename).resolve()
     with config_path.open("rb") as file:
@@ -337,6 +352,7 @@ def compile_project(filename, *, mode=None, check=False, max_unroll=None, optimi
                                      if max_unroll is None else max_unroll)
     optimization = validate_optimization(config.get("optimization", 0) if optimization is None else optimization)
     incremental = _validate_incremental(config.get("incremental", False) if incremental is None else incremental)
+    workers = _validate_workers(config.get("workers", 1) if workers is None else workers)
     root = config_path.parent
     patterns = config.get("exclude", [])
     if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
@@ -365,8 +381,16 @@ def compile_project(filename, *, mode=None, check=False, max_unroll=None, optimi
         seen[key] = source
         pairs.append((source, target))
     # Compile each source once and stage every result before replacing any output.
-    outputs = [(target, _generate(source, include_root=root, max_unroll=max_unroll, optimization=optimization)[0])
-               for source, target in pairs]
+    tasks = [(source, root, max_unroll, optimization) for source, _ in pairs]
+    if workers > 1 and len(tasks) > 1:
+        # Spawn avoids inheriting arbitrary parent process state through fork.
+        # Workers only transpile/validate, and never publish generated files.
+        with ProcessPoolExecutor(max_workers=min(workers, len(tasks)),
+                                 mp_context=multiprocessing.get_context("spawn")) as pool:
+            generated = list(pool.map(_compile_project_source, tasks))
+    else:
+        generated = [_compile_project_source(task) for task in tasks]
+    outputs = [(target, code) for (_, target), code in zip(pairs, generated)]
     if not check:
         _write_outputs(outputs, incremental=incremental)
     cwd = Path.cwd().resolve()
@@ -423,6 +447,7 @@ def main(argv=None):
     parser.add_argument("-O", "--optimization", type=int, choices=range(4), help="Compiler optimization level (default 0)")
     parser.add_argument("filename", help="A .repy file or repyconfig.toml")
     parser.add_argument("--max-unroll", type=int, help="Maximum explicit loop unroll factor (default 128)")
+    parser.add_argument("-j", "--workers", type=int, help="Project compiler processes (1–16; default 1)")
     parser.add_argument("-o", "--output", help="Output path for a single source")
     parser.add_argument("--check", action="store_true", help="Validate without writing")
     parser.add_argument("--incremental", action=argparse.BooleanOptionalAction, default=None,
@@ -432,17 +457,17 @@ def main(argv=None):
     parser.add_argument("-l", "--launch", action="store_true", help="Run instead of compiling")
     args = parser.parse_args(argv)
     if args.launch:
-        if args.output or args.check or args.mode or args.incremental is not None:
-            parser.error("--launch cannot be combined with --output, --check, --mode or --incremental")
+        if args.output or args.check or args.mode or args.incremental is not None or args.workers is not None:
+            parser.error("--launch cannot be combined with --output, --check, --mode, --incremental or --workers")
         return _launch_cli(args.filename, max_unroll=args.max_unroll, optimization=args.optimization)
     try:
         if Path(args.filename).name == "repyconfig.toml":
             if args.output:
                 parser.error("--output is only supported for single-file compilation")
-            outputs = compile_project(args.filename, mode=args.mode, check=args.check, max_unroll=args.max_unroll, optimization=args.optimization, incremental=args.incremental)
+            outputs = compile_project(args.filename, mode=args.mode, check=args.check, max_unroll=args.max_unroll, optimization=args.optimization, incremental=args.incremental, workers=args.workers)
         else:
-            if args.mode:
-                parser.error("--mode requires repyconfig.toml")
+            if args.mode or args.workers is not None:
+                parser.error("--mode and --workers require repyconfig.toml")
             outputs = [compile_file(args.filename, args.output, check=args.check,
                                     max_unroll=args.max_unroll, optimization=args.optimization, incremental=args.incremental)]
         if not args.quiet:
