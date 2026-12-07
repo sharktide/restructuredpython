@@ -303,11 +303,75 @@ static PyObject *native_sum_lengths(PyObject *self, PyObject *value) {
     return PyLong_FromSsize_t(total);
 }
 
+
+/* Immutable exact bytes can be safely scanned without the GIL. The caller
+ * owns a reference throughout; never release it for bytearray or memoryview.
+ * Bounded chunks allow signal checks between long scans. */
+#define MAX_BYTE_KERNEL_SIZE (64 * 1024 * 1024)
+#define BYTE_KERNEL_CHUNK (256 * 1024)
+#define BYTE_KERNEL_GIL_THRESHOLD (64 * 1024)
+
+static PyObject *sum_bytes(PyObject *value) {
+    Py_ssize_t n = PyBytes_GET_SIZE(value);
+    if (n > MAX_BYTE_KERNEL_SIZE) Py_RETURN_NOTIMPLEMENTED;
+    const unsigned char *data = (const unsigned char *)PyBytes_AS_STRING(value);
+    unsigned long long total = 0;
+    for (Py_ssize_t offset = 0; offset < n;) {
+        Py_ssize_t count = n - offset;
+        if (count > BYTE_KERNEL_CHUNK) count = BYTE_KERNEL_CHUNK;
+        unsigned long long part = 0;
+        if (count >= BYTE_KERNEL_GIL_THRESHOLD) {
+            Py_BEGIN_ALLOW_THREADS
+            for (Py_ssize_t i = 0; i < count; ++i) part += data[offset+i];
+            Py_END_ALLOW_THREADS
+        } else {
+            for (Py_ssize_t i = 0; i < count; ++i) part += data[offset+i];
+        }
+        total += part;
+        offset += count;
+        if (PyErr_CheckSignals() < 0) return NULL;
+    }
+    return PyLong_FromUnsignedLongLong(total);
+}
+
+static PyObject *native_count_byte(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *value, *needle;
+    if (!PyArg_ParseTuple(args, "OO:count_byte", &value, &needle)) return NULL;
+    if (!PyBytes_CheckExact(value) || !PyLong_CheckExact(needle)) Py_RETURN_NOTIMPLEMENTED;
+    if (PyErr_CheckSignals() < 0) return NULL;
+    Py_ssize_t n = PyBytes_GET_SIZE(value);
+    if (n > MAX_BYTE_KERNEL_SIZE) Py_RETURN_NOTIMPLEMENTED;
+    int overflow = 0;
+    long long target = PyLong_AsLongLongAndOverflow(needle, &overflow);
+    if (PyErr_Occurred()) return NULL;
+    if (overflow || target < 0 || target > 255) return PyLong_FromLong(0);
+    const unsigned char *data = (const unsigned char *)PyBytes_AS_STRING(value);
+    Py_ssize_t total = 0;
+    for (Py_ssize_t offset = 0; offset < n;) {
+        Py_ssize_t count = n - offset;
+        if (count > BYTE_KERNEL_CHUNK) count = BYTE_KERNEL_CHUNK;
+        Py_ssize_t part = 0;
+        if (count >= BYTE_KERNEL_GIL_THRESHOLD) {
+            Py_BEGIN_ALLOW_THREADS
+            for (Py_ssize_t i = 0; i < count; ++i) part += data[offset+i] == (unsigned char)target;
+            Py_END_ALLOW_THREADS
+        } else {
+            for (Py_ssize_t i = 0; i < count; ++i) part += data[offset+i] == (unsigned char)target;
+        }
+        total += part;
+        offset += count;
+        if (PyErr_CheckSignals() < 0) return NULL;
+    }
+    return PyLong_FromSsize_t(total);
+}
+
 static PyObject *native_sum_ints(PyObject *self, PyObject *value) {
     (void)self;
     if (PyErr_CheckSignals() < 0) {
         return NULL;
     }
+    if (PyBytes_CheckExact(value)) return sum_bytes(value);
     Py_ssize_t n = sequence_size(value);
     if (n < 0 || n > MAX_KERNEL_ITEMS) {
         Py_RETURN_NOTIMPLEMENTED;
@@ -673,6 +737,7 @@ static PyMethodDef methods[] = {
     {"sum_field_lengths", native_sum_field_lengths, METH_VARARGS, "Sum exact string field lengths."},
     {"sum_field_ints", native_sum_field_ints, METH_VARARGS, "Sum exact integer fields with overflow fallback."},
     {"sum_lengths", native_sum_lengths, METH_O, "Sum lengths of exact Unicode strings."},
+    {"count_byte", native_count_byte, METH_VARARGS, "Count an integer byte in immutable bytes."},
     {"sum_ints", native_sum_ints, METH_O, "Guarded signed integer reduction."},
     {"contains_any", native_contains_any, METH_VARARGS, "Ordered Unicode substring search."},
     {"lex_line", native_lex_line, METH_VARARGS, "Mask strings and comments with code-point offsets."},

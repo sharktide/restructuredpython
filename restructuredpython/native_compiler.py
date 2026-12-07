@@ -163,6 +163,30 @@ def valid_integer_program(program):
     return depth == 1 and seen_item
 
 
+def _recognize_byte_count(body, names):
+    if len(body) != 3 or len(names) != 2:
+        return False
+    init, loop, ret = body
+    if not (isinstance(init, ast.Assign) and len(init.targets) == 1
+            and isinstance(init.targets[0], ast.Name) and _constant(init.value, 0)
+            and isinstance(loop, ast.For) and isinstance(loop.target, ast.Name)
+            and _name(loop.iter, names[0]) and not loop.orelse and len(loop.body) == 1
+            and isinstance(ret, ast.Return)):
+        return False
+    acc, item = init.targets[0].id, loop.target.id
+    if len({acc, item, *names}) != 4 or not _name(ret.value, acc):
+        return False
+    condition = loop.body[0]
+    if not (isinstance(condition, ast.If) and not condition.orelse and len(condition.body) == 1):
+        return False
+    test, update = condition.test, condition.body[0]
+    return (isinstance(test, ast.Compare) and len(test.ops) == 1
+            and isinstance(test.ops[0], ast.Eq) and _name(test.left, item)
+            and _name(test.comparators[0], names[1])
+            and isinstance(update, ast.AugAssign) and _name(update.target, acc)
+            and isinstance(update.op, ast.Add) and _constant(update.value, 1))
+
+
 def recognize(fn):
     """Return a kernel ID for a structurally identical supported function."""
     args = fn.args
@@ -172,6 +196,8 @@ def recognize(fn):
         return None
     names = [arg.arg for arg in args.args]
     body = _body(fn)
+    if _recognize_byte_count(body, names):
+        return "count_byte"
     if len(names) == 1:
         fused = _recognize_fused_fields(body, names[0])
         if fused is not None:
@@ -286,7 +312,7 @@ def _valid_record_field(value):
 def _valid_kernel_arguments(args):
     if not args or not isinstance(args[0], ast.Constant) or type(args[0].value) is not str:
         return False
-    if args[0].value in {"sum_lengths", "sum_ints", "contains_any"}:
+    if args[0].value in {"sum_lengths", "sum_ints", "contains_any", "count_byte"}:
         return len(args) == 1
     if args[0].value == "sum_integer_expression":
         if len(args) != 2 or not isinstance(args[1], ast.Tuple):
