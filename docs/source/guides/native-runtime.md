@@ -36,6 +36,14 @@ missing extension uses the original function. Opt-in wrappers change function
 introspection and do not promise identical tracing/timing. Do not use this
 as a substitute for authorization or billing correctness tests.
 
+On Python 3.12+, dispatch checks all six monitoring tool slots directly on
+unmonitored calls, without building a generator or repeatedly resolving the
+method. A registered tool in any slot still forces Python fallback even if it
+has no active events; registration is never cached, and trace/profile guards
+are unchanged. The runtime benchmark includes a small integer reduction to
+make dispatch overhead visible. Older Python versions do not have monitoring
+and retain the original trace/profile guard.
+
 Do not combine native=True with other OPTIMIZE options or decorators.
 
 The GIL stays held for short, bounded kernels over borrowed references from mutable Python lists. Releasing it mid-scan would permit concurrent list mutation and unsafe borrowed-pointer access. Pending signals are checked before and after bounded fast paths, not while borrowing objects; larger workloads use the original Python implementation.
