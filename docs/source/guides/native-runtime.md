@@ -87,3 +87,34 @@ The existing explicit integer `zip` dot product also accepts two one-dimensional
 The compiler validates generated native import bindings across combined headers with two linear AST walks, including repeated identical absolute runtime imports. Other imports, including relative imports that would rebind a generated name, remain invalid collisions. Native directive discovery uses constant-time module-scope membership checks and normalizes source once when allocating the dispatch alias.
 
 Generated native and unroll marker names use bounded decimal-prefix collision discovery after NFKC normalization. Names remain identical to the first-free substring search, including collisions with longer identifiers and Unicode-normalized spellings. A long digit run never requires conversion to an unbounded integer. Unroll expansion also reuses its set of occupied local suffixes. The report-only marker benchmark covers 5,000 colliding names.
+
+
+## Seeded integer extrema
+
+Explicit native functions can now use a caller-provided initial integer and
+a strict comparison to find a maximum or minimum:
+
+```repy
+<OPTIMIZE native=True>
+def highest(values, initial) {
+    best = initial
+    for value in values {
+        if value > best {
+            best = value
+        }
+    }
+    return best
+}
+```
+
+Use `<` for a minimum. Empty sequences return the original initial object;
+ties preserve the first selected object, including its identity. The
+specialization accepts exact built-in lists and tuples of at most 32,768
+exact signed 64-bit integers and an exact integer seed in the same range.
+The GIL is held throughout the scan; a strong reference to the chosen object
+is acquired before checking pending signals. Subclasses, booleans, floats,
+arbitrary precision outside the native range, iterators, custom comparisons
+and other unsupported inputs use the original Python function. Only strict
+comparisons and the shown assignment shape are recognized; non-strict
+comparisons and unseeded min/max are not rewritten. Benchmark against
+ordinary Python and the built-in min/max where applicable.
