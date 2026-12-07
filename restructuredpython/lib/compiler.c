@@ -60,8 +60,12 @@ static int mask_range(void **mask, PyObject *line, Py_ssize_t n,
         }
         memcpy(*mask, PyUnicode_DATA(line), bytes);
     }
-    for (Py_ssize_t i = start; i < end; ++i) {
-        PyUnicode_WRITE(kind, *mask, i, ' ');
+    if (kind == PyUnicode_1BYTE_KIND) {
+        memset((unsigned char *)*mask + start, ' ', (size_t)(end - start));
+    } else {
+        for (Py_ssize_t i = start; i < end; ++i) {
+            PyUnicode_WRITE(kind, *mask, i, ' ');
+        }
     }
     return 0;
 }
@@ -79,10 +83,11 @@ static int quote_at(int kind, const void *data, Py_ssize_t n,
     return 1;
 }
 
-static PyObject *lex_line_impl(PyObject *line, PyObject *state) {
+static int lex_line_parts(PyObject *line, PyObject *state, PyObject **mask_out,
+                          PyObject **state_out, Py_ssize_t *comment_out) {
     Py_ssize_t n = PyUnicode_GetLength(line);
     if (n < 0) {
-        return NULL;
+        return -1;
     }
     int kind = PyUnicode_KIND(line);
     const void *data = PyUnicode_DATA(line);
@@ -91,19 +96,19 @@ static PyObject *lex_line_impl(PyObject *line, PyObject *state) {
     if (state != Py_None) {
         if (!PyUnicode_Check(state)) {
             PyErr_SetString(PyExc_TypeError, "quote must be a string or None");
-            return NULL;
+            return -1;
         }
         quote_len = PyUnicode_GetLength(state);
         if (quote_len != 1 && quote_len != 3) {
             PyErr_SetString(PyExc_ValueError, "invalid quote state");
-            return NULL;
+            return -1;
         }
         quote = PyUnicode_ReadChar(state, 0);
         if ((quote != '\'' && quote != '"') ||
             !quote_at(PyUnicode_KIND(state), PyUnicode_DATA(state),
                       quote_len, 0, quote, quote_len)) {
             PyErr_SetString(PyExc_ValueError, "invalid quote state");
-            return NULL;
+            return -1;
         }
     }
 
@@ -178,12 +183,24 @@ static PyObject *lex_line_impl(PyObject *line, PyObject *state) {
     PyMem_Free(mask);
     if (result == NULL) {
         Py_DECREF(next_state);
-        return NULL;
+        return -1;
     }
-    return Py_BuildValue("NNn", result, next_state, comment);
+    *mask_out = result;
+    *state_out = next_state;
+    *comment_out = comment;
+    return 0;
 error:
     PyMem_Free(mask);
-    return NULL;
+    return -1;
+}
+
+/* Preserve the single-line public tuple API; batch callers consume the
+ * owned parts directly and avoid allocating an intermediate tuple. */
+static PyObject *lex_line_impl(PyObject *line, PyObject *state) {
+    PyObject *mask, *next_state;
+    Py_ssize_t comment;
+    if (lex_line_parts(line, state, &mask, &next_state, &comment) < 0) return NULL;
+    return Py_BuildValue("NNn", mask, next_state, comment);
 }
 
 static PyObject *native_lex_line(PyObject *self, PyObject *args) {
@@ -1237,48 +1254,82 @@ static PyObject *native_lex_batch(PyObject *self, PyObject *args) {
         PyErr_SetString(PyExc_ValueError, "expected exact line list and valid start");
         return NULL;
     }
-    PyObject *result = PyList_New(0);
-    if (!result) return NULL;
     Py_ssize_t count = PyList_GET_SIZE(lines) - start;
     if (count > 128) count = 128;
+    /* Snapshot only this bounded slice. Allocations in the scanner can
+     * trigger GC callbacks that mutate the caller's original list. */
+    PyObject *snapshot = PyList_GetSlice(lines, start, start + count);
+    if (!snapshot) return NULL;
+    PyObject *result = PyList_New(0);
+    if (!result) {
+        Py_DECREF(snapshot);
+        return NULL;
+    }
+    count = PyList_GET_SIZE(snapshot);
     for (Py_ssize_t j = 0; j < count; ++j) {
-        PyObject *line = PyList_GET_ITEM(lines, start + j);
+        PyObject *line = PyList_GetItem(snapshot, j);
+        if (!line) goto error;
         if (!PyUnicode_CheckExact(line)) break;
+        Py_INCREF(line);
         Py_ssize_t n = PyUnicode_GET_LENGTH(line), i = 0;
         int kind = PyUnicode_KIND(line);
         const void *data = PyUnicode_DATA(line);
         while (i < n && Py_UNICODE_ISSPACE(PyUnicode_READ(kind, data, i))) ++i;
         if (n-i >= 2 && PyUnicode_READ(kind, data, i) == '/' &&
-                        PyUnicode_READ(kind, data, i+1) == '*') break;
-        PyObject *scan = lex_line_impl(line, Py_None);
-        if (!scan) goto error;
-        PyObject *mask = PyTuple_GET_ITEM(scan, 0);
-        if (PyTuple_GET_ITEM(scan, 1) != Py_None) {
-            Py_DECREF(scan);
+                        PyUnicode_READ(kind, data, i+1) == '*') {
+            Py_DECREF(line);
             break;
         }
-        if (formatted) {
+        PyObject *mask, *state;
+        Py_ssize_t comment;
+        if (lex_line_parts(line, Py_None, &mask, &state, &comment) < 0) {
+            Py_DECREF(line);
+            goto error;
+        }
+        int special = state != Py_None;
+        Py_DECREF(state);
+        /* An unchanged mask means no quote or comment was encountered.
+         * There cannot be a formatted string prefix in such a line. */
+        if (!special && formatted && mask != line) {
             PyObject *candidate = formatted_start_impl(line, mask, templates);
             if (!candidate) {
-                Py_DECREF(scan);
+                Py_DECREF(mask);
+                Py_DECREF(line);
                 goto error;
             }
-            int special = candidate != Py_None;
+            special = candidate != Py_None;
             Py_DECREF(candidate);
-            if (special) {
-                Py_DECREF(scan);
-                break;
-            }
         }
-        PyObject *item = PyTuple_Pack(4, line, mask, PyTuple_GET_ITEM(scan, 2), Py_False);
-        Py_DECREF(scan);
-        if (!item) goto error;
+        if (special) {
+            Py_DECREF(mask);
+            Py_DECREF(line);
+            break;
+        }
+        PyObject *position = PyLong_FromSsize_t(comment);
+        if (!position) {
+            Py_DECREF(mask);
+            Py_DECREF(line);
+            goto error;
+        }
+        PyObject *item = PyTuple_New(4);
+        if (!item) {
+            Py_DECREF(position);
+            Py_DECREF(mask);
+            Py_DECREF(line);
+            goto error;
+        }
+        PyTuple_SET_ITEM(item, 0, line);
+        PyTuple_SET_ITEM(item, 1, mask);
+        PyTuple_SET_ITEM(item, 2, position);
+        PyTuple_SET_ITEM(item, 3, Py_NewRef(Py_False));
         int status = PyList_Append(result, item);
         Py_DECREF(item);
         if (status < 0) goto error;
     }
+    Py_DECREF(snapshot);
     return result;
 error:
+    Py_DECREF(snapshot);
     Py_DECREF(result);
     return NULL;
 }

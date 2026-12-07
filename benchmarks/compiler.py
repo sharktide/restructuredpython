@@ -104,6 +104,12 @@ def main():
     prefix_time = median_seconds(prefix_scan, args.repeat)
     filter_time = median_seconds(lambda: parser._filter_for_separators(mask, separators), args.repeat)
 
+    source_lines = list(parser._source_lines(code))
+    batch_lines_time = median_seconds(lambda: list(parser._source_lines(code)), args.repeat)
+    with patch.object(parser, "_lex_batch", None):
+        assert list(parser._source_lines(code)) == source_lines
+        individual_lines_time = median_seconds(lambda: list(parser._source_lines(code)), args.repeat)
+
     print(f"Input: {len(lines):,} lines; {len(code.encode('utf-8')):,} UTF-8 bytes")
     print(f"{'Operation':<24} {'Python (s)':>12} {'C (s)':>12} {'Speedup':>10}")
     for label, reference_time, native_time in (
@@ -113,6 +119,7 @@ def main():
         ("Pipeline rendering", iterative_time, linear_time),
         ("Native format prefixes", old_prefix_compile, old_batch_compile),
         ("Native batch lexer", old_batch_compile, native_compile),
+        ("Source line iteration", individual_lines_time, batch_lines_time),
         ("For-target separators", prefix_time, filter_time),
         ("Simple formatted literals", old_literal_compile, native_compile),
     ):

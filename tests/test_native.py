@@ -150,6 +150,55 @@ class NativeParityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             native.lex_batch([], -1, False, False)
 
+    def test_batch_owns_line_references_during_gc_callbacks(self):
+        import gc
+
+        # Create independent input objects, including non-ASCII and
+        # embedded-NUL masks. A collection may clear the caller's list
+        # while native output tuples are being allocated.
+        source = [("value_" + str(i) + " = '😀\0' # comment") for i in range(128)]
+        expected = list(source)
+        changed = []
+
+        def callback(phase, info):
+            if phase == "start" and not changed:
+                changed.append(True)
+                source.clear()
+
+        old_threshold = gc.get_threshold()
+        enabled = gc.isenabled()
+        try:
+            gc.collect()
+            gc.callbacks.append(callback)
+            gc.set_threshold(1, 1, 1)
+            gc.enable()
+            result = parser._native.lex_batch(source, 0, True, True)
+        finally:
+            gc.callbacks.remove(callback)
+            gc.set_threshold(*old_threshold)
+            if not enabled:
+                gc.disable()
+        # If GC ran before the snapshot, an empty or shorter batch is
+        # allowed. Every returned line must still be valid and owned.
+        for line, mask, comment, continued in result:
+            self.assertIn(line, expected)
+            reference, state, offset = parser._lex_line_python(line)
+            self.assertEqual((mask, comment, continued), (reference, offset, False))
+            self.assertIsNone(state)
+
+    def test_batch_mixed_unicode_masks_and_comments(self):
+        values = ["a = 1", "b = 'latin é'", "变量 = '你好'",
+                  "emoji = '👋'", "null = '\0'", "a # comment",
+                  "\u2003x = 3", "x = '\\\\'", ""] * 20
+        for start in (0, 1, 127, len(values)):
+            result = parser._native.lex_batch(values, start, True, True)
+            expected = []
+            for line in values[start:start+128]:
+                mask, quote, offset = parser._lex_line_python(line)
+                self.assertIsNone(quote)
+                expected.append((line, mask, offset, False))
+            self.assertEqual(result, expected)
+
     def test_complete_transpilation(self):
         code = '''if True {
     name = "你好 👋" |> str.strip
