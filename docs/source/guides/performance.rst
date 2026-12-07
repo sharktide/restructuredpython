@@ -58,6 +58,14 @@ lookup uses bounded string searches instead of allocating a list of every
 placeholder. Nested-only rewrites skip the outer separator pass when no
 operators remain. The report-only benchmark isolates the target filter.
 
+The native batch lexer constructs final line records directly rather than
+allocating a temporary result tuple for each line. One-byte Unicode mask
+runs use bulk memory fills, and unchanged masks need no formatted-prefix
+scan. Batches take a bounded snapshot of input line references so allocation
+and garbage-collection callbacks cannot invalidate borrowed input pointers.
+The compiler benchmark reports complete source-line iteration with the
+batch path enabled and disabled.
+
 Optimization levels
 -------------------
 
