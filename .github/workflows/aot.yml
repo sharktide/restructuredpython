@@ -24,3 +24,7 @@ jobs:
       - run: python -m unittest discover -s tests -p test_aot.py -v
         env:
           REPY_TEST_AOT: "1"
+
+      - name: Report direct C benchmark (Linux CPython 3.13)
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
+        run: python benchmarks/direct_c.py

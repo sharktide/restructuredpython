@@ -171,6 +171,8 @@ def _function(fn, index):
 
 
 def plan_direct_c(source: bytes, module: str) -> DirectPlan:
+    if type(source) is not bytes:
+        raise TypeError("Direct C source must be bytes")
     if len(source) > MAX_SOURCE:
         raise ValueError("Direct C source exceeds 256 KiB")
     if not module.isascii() or not module.isidentifier():

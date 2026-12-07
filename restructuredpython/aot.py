@@ -148,7 +148,9 @@ def build_module(filename, output_dir, *, module=None, typed=False, python_only=
         output = staging / "output"
         fallback = output / relative
         fallback.parent.mkdir(parents=True)
-        fallback.write_bytes(plan.wrapper(generated) if plan is not None and not python_only else generated)
+        published = plan.wrapper(generated) if plan is not None and not python_only else generated
+        compile(published, str(source), "exec")
+        fallback.write_bytes(published)
         artifacts = [relative]
         if not python_only:
             build = staging / "build"
