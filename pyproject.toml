@@ -28,6 +28,7 @@ repy = "restructuredpython.restructuredpython:main"
 repycl = "restructuredpython.restructuredpython:launch"
 repy-aot = "restructuredpython.aot:main"
 repy-profile = "restructuredpython.profiling:main"
+repy-inspect = "restructuredpython.inspection:main"
 
 [tool.setuptools.packages.find]
 include = ["restructuredpython*"]
