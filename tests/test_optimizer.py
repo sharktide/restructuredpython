@@ -155,3 +155,47 @@ class OptimizerTests(unittest.TestCase):
         ):
             with self.subTest(source=source):
                 self.assertEqual(optimize_python(source, 3).source, source)
+
+
+    def test_modern_annotation_subtrees_unchanged(self):
+        import ast
+        import sys
+        if sys.version_info < (3, 12):
+            self.skipTest("PEP 695 syntax requires Python 3.12")
+        source = (
+            "type Alias = tuple[1 + 2, 3 + 4]\n"
+            "def generic[T: list[1 + 2]](x: T) -> T:\n"
+            "    return x\n"
+            "class Example[T: list[4 + 5]]:\n"
+            "    pass\n"
+            "answer = 6 + 7\n"
+        )
+        if sys.version_info >= (3, 13):
+            source += "type Default[T = list[8 + 9]] = T\n"
+        original = ast.parse(source)
+        result = optimize_python(source, 3)
+        generated = ast.parse(result.source)
+        self.assertEqual(result.passes, {"literal_arithmetic": 1})
+        for before, after in zip(original.body, generated.body):
+            if isinstance(before, ast.TypeAlias):
+                self.assertEqual(ast.dump(before), ast.dump(after))
+            elif isinstance(before, (ast.FunctionDef, ast.ClassDef)):
+                self.assertEqual([ast.dump(p) for p in before.type_params],
+                                 [ast.dump(p) for p in after.type_params])
+
+    def test_template_interpolation_expression_preserved(self):
+        import ast
+        import sys
+        if sys.version_info < (3, 14):
+            self.skipTest("PEP 750 syntax requires Python 3.14")
+        source = 'template = t"sum: {1 + 2}"\nanswer = 4 + 5\n'
+        result = optimize_python(source, 3)
+        self.assertEqual(result.passes, {"literal_arithmetic": 1})
+        self.assertEqual(ast.dump(ast.parse(source).body[0]),
+                         ast.dump(ast.parse(result.source).body[0]))
+        original, generated = {}, {}
+        exec(source, original)
+        exec(result.source, generated)
+        self.assertEqual(original["template"].interpolations[0].expression,
+                         generated["template"].interpolations[0].expression)
+        self.assertEqual(original["template"].values, generated["template"].values)

@@ -154,6 +154,21 @@ class _Optimizer(ast.NodeTransformer):
     def visit_arg(self, node):
         return node
 
+    # PEP 695/696 type parameters and type aliases use lazy evaluation.
+    # PEP 750 interpolations also carry the original expression spelling.
+    # Do not rewrite these subtrees, including on newer Python releases.
+    def visit_TypeAlias(self, node):
+        return node
+
+    def visit_TypeVar(self, node):
+        return node
+
+    visit_ParamSpec = visit_TypeVar
+    visit_TypeVarTuple = visit_TypeVar
+
+    def visit_TemplateStr(self, node):
+        return node
+
     def _propagate_locals(self, node):
         # Only straight-line functions made of simple assignments and a final
         # return. No calls, attribute access, mutation, branches or closures.
