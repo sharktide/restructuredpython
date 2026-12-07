@@ -1,0 +1,277 @@
+/* REPY documentation: local styles layered over Furo.
+   No external fonts, scripts, theme replacement or network assets. */
+:root {
+  --repy-radius: .625rem;
+  --repy-border: var(--color-background-border, #d8dce4);
+  --repy-muted: var(--color-foreground-secondary, #626875);
+  --repy-surface: var(--color-background-secondary, #f5f6f8);
+  --repy-paper: var(--color-background-primary, #fff);
+  --repy-accent: var(--color-brand-content, #345cc4);
+  --repy-code: var(--color-code-background, var(--repy-surface));
+  --repy-ink: var(--color-foreground-primary, #20232a);
+}
+
+/* Comfortable reading measure, without sacrificing room for examples. */
+.content {
+  max-width: 58rem;
+}
+article[role="main"], .article-container {
+  min-width: 0;
+}
+article[role="main"] {
+  line-height: 1.68;
+}
+article h1 {
+  font-weight: 720;
+  letter-spacing: -.035em;
+  line-height: 1.16;
+}
+article h2 {
+  margin-top: 2.5rem;
+  letter-spacing: -.022em;
+  line-height: 1.26;
+}
+article h3 {
+  margin-top: 1.85rem;
+  line-height: 1.35;
+}
+article p, article li {
+  overflow-wrap: break-word;
+}
+article a:not([class="headerlink"]) {
+  text-underline-offset: .16em;
+}
+article a:focus-visible, .sidebar-tree a:focus-visible {
+  outline: 2px solid var(--repy-accent);
+  outline-offset: 3px;
+}
+.sidebar-brand {
+  font-weight: 700;
+  letter-spacing: -.025em;
+}
+.sidebar-tree .caption {
+  font-size: .72rem;
+  font-weight: 650;
+  letter-spacing: .04em;
+}
+.sidebar-tree a {
+  line-height: 1.45;
+}
+.sidebar-tree .current-page > .reference {
+  font-weight: 650;
+}
+.toc-tree a {
+  line-height: 1.45;
+}
+.sidebar-search-container {
+  margin-top: .5rem;
+}
+
+/* Make all technical pages consistent, not just the homepage. */
+article div[class*="highlight-"] > div.highlight {
+  border: 1px solid var(--repy-border);
+  border-radius: var(--repy-radius);
+  overflow: hidden;
+}
+article div.highlight pre {
+  padding: .95rem 1rem;
+  margin: 0;
+  font-size: .83rem;
+  line-height: 1.65;
+  overflow-x: auto;
+  tab-size: 4;
+}
+article code.literal {
+  font-size: .88em;
+  border-radius: .25rem;
+  padding: .08em .27em;
+}
+article .admonition {
+  border-radius: var(--repy-radius);
+  box-shadow: none;
+}
+article .admonition-title {
+  font-weight: 650;
+}
+article .table-wrapper {
+  max-width: 100%;
+  overflow-x: auto;
+}
+article table.docutils {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: .9em;
+}
+article table.docutils th,
+article table.docutils td {
+  padding: .7rem .85rem;
+  vertical-align: top;
+}
+article table.docutils th {
+  background: var(--repy-surface);
+  font-weight: 650;
+}
+
+/* Landing page. The containers are native Sphinx/docutils markup. */
+.repy-eyebrow {
+  margin: 1.75rem 0 .5rem;
+  color: var(--repy-muted);
+  font-size: .71rem;
+  font-weight: 650;
+  letter-spacing: .09em;
+}
+.repy-eyebrow p, .repy-lead p { margin: 0; }
+.repy-lead {
+  margin: 0 0 .95rem;
+  font-size: clamp(1.7rem, 4.5vw, 2.65rem);
+  font-weight: 730;
+  line-height: 1.17;
+  letter-spacing: -.045em;
+  color: var(--repy-ink);
+}
+.repy-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .65rem;
+  align-items: center;
+  margin: 1.45rem 0 1.25rem;
+}
+.repy-actions p { margin: 0; }
+.repy-actions a {
+  display: inline-block;
+  box-sizing: border-box;
+  border: 1px solid var(--repy-border);
+  border-radius: .45rem;
+  padding: .58rem 1rem;
+  text-decoration: none;
+  font-size: .9rem;
+  font-weight: 650;
+  line-height: 1.5;
+}
+.repy-primary a {
+  background: var(--repy-accent);
+  color: var(--repy-paper);
+  border-color: var(--repy-accent);
+}
+.repy-primary a:hover {
+  opacity: .88;
+}
+.repy-secondary a {
+  color: var(--repy-ink);
+  background: var(--repy-paper);
+}
+.repy-secondary a:hover {
+  border-color: var(--repy-accent);
+  color: var(--repy-accent);
+}
+.repy-install { margin: 0 0 1.4rem; }
+.repy-install > div[class*="highlight-"] { margin: 0; }
+
+.repy-showcase {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  border: 1px solid var(--repy-border);
+  border-radius: var(--repy-radius);
+  overflow: hidden;
+  margin: 1rem 0 2rem;
+}
+.repy-code-pane { min-width: 0; background: var(--repy-code); }
+.repy-code-pane + .repy-code-pane {
+  border-inline-start: 1px solid var(--repy-border);
+}
+.repy-file-label {
+  background: var(--repy-surface);
+  border-bottom: 1px solid var(--repy-border);
+  padding: .6rem .9rem;
+  font-family: var(--font-stack--monospace, monospace);
+  font-size: .77rem;
+  font-weight: 600;
+}
+.repy-file-label p { margin: 0; }
+article .repy-code-pane div[class*="highlight-"] {
+  margin: 0;
+}
+article .repy-code-pane div[class*="highlight-"] > div.highlight {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+article .repy-code-pane div.highlight pre {
+  padding: .9rem;
+  font-size: .76rem;
+  min-height: 7.8rem;
+}
+.repy-code-caption {
+  grid-column: 1 / -1;
+  border-top: 1px solid var(--repy-border);
+  padding: .8rem .95rem;
+  font-size: .84rem;
+  color: var(--repy-muted);
+  background: var(--repy-paper);
+}
+.repy-code-caption p { margin: 0; }
+.repy-card-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .85rem;
+  margin: 1rem 0 1.8rem;
+}
+.repy-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--repy-border);
+  border-radius: var(--repy-radius);
+  background: var(--repy-paper);
+  padding: 1.05rem 1.1rem;
+}
+.repy-card .rubric, .repy-contract .rubric {
+  margin: 0 0 .45rem;
+  font-size: 1rem;
+  font-weight: 680;
+  letter-spacing: -.01em;
+  color: var(--repy-ink);
+}
+.repy-card p:not(.rubric) {
+  font-size: .89rem;
+  margin: 0 0 .7rem;
+  color: var(--repy-muted);
+}
+.repy-card p:last-child {
+  margin-top: auto;
+  margin-bottom: 0;
+  font-weight: 600;
+}
+.repy-card a {
+  text-decoration: none;
+}
+.repy-card a:hover { text-decoration: underline; }
+.repy-card:hover, .repy-card:focus-within {
+  border-color: var(--repy-accent);
+}
+.repy-contract {
+  background: var(--repy-surface);
+  border: 1px solid var(--repy-border);
+  border-radius: var(--repy-radius);
+  padding: 1.1rem 1.2rem;
+  margin: 1.6rem 0;
+}
+.repy-contract p:last-child {
+  margin-bottom: 0;
+  font-size: .9rem;
+}
+
+@media (max-width: 45rem) {
+  .repy-showcase, .repy-card-grid { grid-template-columns: minmax(0, 1fr); }
+  .repy-code-pane + .repy-code-pane {
+    border-inline-start: 0;
+    border-top: 1px solid var(--repy-border);
+  }
+  article .repy-code-pane div.highlight pre { min-height: 0; }
+  .repy-lead { font-size: clamp(1.65rem, 7vw, 2.15rem); }
+  article table.docutils th, article table.docutils td { padding: .55rem .6rem; }
+}
+@media print {
+  .repy-actions { display: none; }
+  .repy-card, .repy-code-pane { break-inside: avoid; }
+}
