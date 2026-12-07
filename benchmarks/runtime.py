@@ -10,6 +10,14 @@ import restructuredpython as repy
 
 REPY = """
 <OPTIMIZE native=True>
+def count_byte(data, target):
+    total = 0
+    for item in data:
+        if item == target:
+            total += 1
+    return total
+
+<OPTIMIZE native=True>
 def filtered(values):
     total = 0
     for x in values:
@@ -124,6 +132,14 @@ def baseline_filtered(values):
     return total
 
 
+def baseline_byte_count(data, target):
+    total = 0
+    for item in data:
+        if item == target:
+            total += 1
+    return total
+
+
 def workloads():
     rng = random.Random(42)
     messages = ["synthetic prompt 😀 你好 " * rng.randrange(1, 20) for _ in range(4096)]
@@ -132,7 +148,10 @@ def workloads():
     keywords = [f"keyword_{i}" for i in range(200)] + ["target"]
     records = [{"role": "user", "content": text} for text in messages]
     usage = [{"prompt_tokens": value, "completion_tokens": value // 2} for value in tokens]
+    data = bytes(range(256)) * 256
     return [
+        ("immutable_byte_count", baseline_byte_count, "count_byte", (data, 7)),
+        ("immutable_byte_sum", baseline_usage, "total_usage", (data,)),
         ("conditional_integer_reduction", baseline_filtered, "filtered", (tokens,)),
         ("integer_expression_reduction", baseline_weighted, "weighted", (tokens,)),
         ("fused_integer_record_reductions", baseline_fused_usage, "fused_usage", (usage,)),
