@@ -432,12 +432,65 @@ static PyObject *native_count_byte(PyObject *self, PyObject *args) {
     return PyLong_FromSsize_t(total);
 }
 
+/* Exact immutable byte-backed native-format integer views. The exported
+ * buffer remains alive throughout the scan. memcpy permits unaligned data. */
+static PyObject *sum_integer_view(PyObject *value) {
+    Py_buffer view;
+    if (PyObject_GetBuffer(value, &view, PyBUF_FORMAT | PyBUF_STRIDES) < 0) {
+        if (PyErr_ExceptionMatches(PyExc_ValueError) || PyErr_ExceptionMatches(PyExc_BufferError)) {
+            PyErr_Clear();
+            Py_RETURN_NOTIMPLEMENTED;
+        }
+        return NULL;
+    }
+    PyObject *base = PyMemoryView_GET_BASE(value);
+    int kind = 0;
+    if (view.format && strcmp(view.format, "i") == 0 && view.itemsize == sizeof(int) && sizeof(int) == 4)
+        kind = 1;
+    else if (view.format && strcmp(view.format, "q") == 0 && view.itemsize == sizeof(long long) && sizeof(long long) == 8)
+        kind = 2;
+    if (!base || !PyBytes_CheckExact(base) || !kind || !view.readonly ||
+            view.ndim != 1 || !PyBuffer_IsContiguous(&view, 'C') ||
+            view.len < 0 || view.len % view.itemsize != 0 ||
+            view.len / view.itemsize > MAX_KERNEL_ITEMS || (view.len && !view.buf)) {
+        PyBuffer_Release(&view);
+        Py_RETURN_NOTIMPLEMENTED;
+    }
+    const unsigned char *data = (const unsigned char *)view.buf;
+    Py_ssize_t n = view.len / view.itemsize;
+    long long total = 0;
+    if (kind == 1) {
+        /* At most MAX_KERNEL_ITEMS (32768) signed 32-bit terms:
+         * every intermediate sum is representable in signed 64 bits. */
+        for (Py_ssize_t i = 0; i < n; ++i) {
+            int item;
+            memcpy(&item, data + i * view.itemsize, sizeof(item));
+            total += item;
+        }
+    } else {
+        for (Py_ssize_t i = 0; i < n; ++i) {
+            long long item;
+            memcpy(&item, data + i * view.itemsize, sizeof(item));
+            if ((item > 0 && total > LLONG_MAX - item) ||
+                (item < 0 && total < LLONG_MIN - item)) {
+                PyBuffer_Release(&view);
+                Py_RETURN_NOTIMPLEMENTED;
+            }
+            total += item;
+        }
+    }
+    PyBuffer_Release(&view);
+    if (PyErr_CheckSignals() < 0) return NULL;
+    return PyLong_FromLongLong(total);
+}
+
 static PyObject *native_sum_ints(PyObject *self, PyObject *value) {
     (void)self;
     if (PyErr_CheckSignals() < 0) {
         return NULL;
     }
     if (PyBytes_CheckExact(value)) return sum_bytes(value);
+    if (PyMemoryView_Check(value)) return sum_integer_view(value);
     Py_ssize_t n = sequence_size(value);
     if (n < 0 || n > MAX_KERNEL_ITEMS) {
         Py_RETURN_NOTIMPLEMENTED;
