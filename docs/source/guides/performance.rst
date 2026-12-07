@@ -4,11 +4,17 @@ Performance guide
 Measure before changing code
 ----------------------------
 
-The C lexer speeds up compilation, not the resulting application. AST passes
+The C lexer and expression structural scanners speed up compilation, not the resulting application. AST passes
 transform generated Python. Guarded native runtime kernels and AOT builds
 may reduce application CPU time. Measure representative workloads, verify
 output and exception equivalence, and compare CPU time, memory, latency and
 throughput. Network-bound programs may see little benefit.
+
+The native expression scanners locate balanced outer groups, top-level separators
+and coalescing operators using Unicode code-point offsets. Python retains
+syntax lowering and contextual decisions. Source-only builds retain equivalent
+reference scanners. The compiler benchmark reports full transpilation and the
+incremental benefit of the new scans; no application speedup is implied.
 
 Optimization levels
 -------------------

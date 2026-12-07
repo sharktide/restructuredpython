@@ -1076,7 +1076,96 @@ static PyObject *native_dot_ints(PyObject *self, PyObject *args) {
     return PyLong_FromLongLong(total);
 }
 
+
+/* The reference scanner matches only the topmost expected closer. Keep
+ * exact code-point positions and its behavior on malformed delimiters.
+ * Small expressions need no heap stack; large ones allocate at most n bytes. */
+static PyObject *native_group_bounds(PyObject *self, PyObject *mask) {
+    (void)self;
+    if (!PyUnicode_Check(mask)) {
+        PyErr_SetString(PyExc_TypeError, "mask must be a string");
+        return NULL;
+    }
+    Py_ssize_t n = PyUnicode_GET_LENGTH(mask), depth = 0, opening = 0;
+    int kind = PyUnicode_KIND(mask);
+    const void *data = PyUnicode_DATA(mask);
+    unsigned char local[256];
+    unsigned char *stack = n <= (Py_ssize_t)sizeof(local) ? local : PyMem_Malloc((size_t)n);
+    if (!stack) return PyErr_NoMemory();
+    PyObject *groups = PyList_New(0);
+    if (!groups) goto error;
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        Py_UCS4 ch = PyUnicode_READ(kind, data, i);
+        if (is_open(ch)) {
+            if (depth == 0) opening = i;
+            stack[depth++] = ch == '(' ? ')' : ch == '[' ? ']' : '}';
+        } else if (depth && ch == stack[depth-1]) {
+            if (--depth == 0) {
+                PyObject *pair = Py_BuildValue("(nn)", opening, i);
+                if (!pair) goto error;
+                int status = PyList_Append(groups, pair);
+                Py_DECREF(pair);
+                if (status < 0) goto error;
+            }
+        }
+    }
+    if (stack != local) PyMem_Free(stack);
+    return groups;
+error:
+    if (stack != local) PyMem_Free(stack);
+    Py_XDECREF(groups);
+    return NULL;
+}
+
+static PyObject *expression_offsets(PyObject *mask, int coalesce) {
+    if (!PyUnicode_Check(mask)) {
+        PyErr_SetString(PyExc_TypeError, "mask must be a string");
+        return NULL;
+    }
+    Py_ssize_t n = PyUnicode_GET_LENGTH(mask), depth = 0;
+    int kind = PyUnicode_KIND(mask);
+    const void *data = PyUnicode_DATA(mask);
+    PyObject *positions = PyList_New(0);
+    if (!positions) return NULL;
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        Py_UCS4 ch = PyUnicode_READ(kind, data, i);
+        if (is_open(ch)) ++depth;
+        else if (is_close(ch)) {
+            if (coalesce || depth > 0) --depth;
+        } else if (depth == 0) {
+            Py_UCS4 next = n-i > 1 ? PyUnicode_READ(kind, data, i+1) : 0;
+            int match = coalesce
+                ? ch == '?' && next == '?' && (n-i <= 2 || PyUnicode_READ(kind, data, i+2) != '=')
+                : ch == ',' || ch == ';' || (ch == ':' && next != '=');
+            if (match) {
+                PyObject *position = PyLong_FromSsize_t(i);
+                if (!position) goto error;
+                int status = PyList_Append(positions, position);
+                Py_DECREF(position);
+                if (status < 0) goto error;
+            }
+        }
+    }
+    return positions;
+error:
+    Py_DECREF(positions);
+    return NULL;
+}
+
+static PyObject *native_expression_separators(PyObject *self, PyObject *mask) {
+    (void)self;
+    return expression_offsets(mask, 0);
+}
+
+static PyObject *native_coalesce_positions(PyObject *self, PyObject *mask) {
+    (void)self;
+    return expression_offsets(mask, 1);
+}
+
 static PyMethodDef methods[] = {
+    {"group_bounds", native_group_bounds, METH_O, "Locate outer balanced groups."},
+    {"expression_separators", native_expression_separators, METH_O, "Locate top-level expression separators."},
+    {"coalesce_positions", native_coalesce_positions, METH_O, "Locate top-level coalesce operators."},
     {"dot_ints", native_dot_ints, METH_VARARGS, "Guarded integer dot product over built-in zip."},
     {"sum_floats", native_sum_floats, METH_O, "Sum exact finite floats in original order."},
     {"map_integer_expression", native_map_integer_expression, METH_VARARGS, "Map a bounded integer expression."},
