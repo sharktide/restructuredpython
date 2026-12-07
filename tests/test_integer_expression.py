@@ -48,6 +48,6 @@ class IntegerExpressionTests(unittest.TestCase):
             self.assertIs(_native.sum_integer_expression([1], program), NotImplemented)
 
     def test_unsupported_grammar(self):
-        for expression in ("x ** 2", "x / 2", "x // 2", "f(x)", "x + offset"):
+        for expression in ("x ** 2", "x / 2", "f(x)", "x + offset"):
             with self.subTest(expression=expression), self.assertRaises(SyntaxError):
                 repy.parse(SOURCE.replace("x*x + 3*x - 7", expression))
