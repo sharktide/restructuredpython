@@ -12,6 +12,7 @@ MAX_FUNCTIONS = 64
 MAX_NODES = 64
 MAX_DEPTH = 16
 MAX_ARGS = 8
+MAX_LOOP_ITERATIONS = 32768
 
 _PREAMBLE = """#define PY_SSIZE_T_CLEAN
 #include <Python.h>
@@ -82,6 +83,7 @@ class _Emitter:
         self.locals = {}
         self.statement_count = 0
         self.expressions = {}
+        self.has_loops = False
 
     def condition(self, node, depth=0):
         if isinstance(node, ast.Compare) and len(node.ops) == 1:
@@ -96,7 +98,7 @@ class _Emitter:
         return self.expression(node, depth+1)
 
     def statements(self, statements, depth=0):
-        # Only assignments and if statements. All bindings must be definite
+        # Only bounded assignments, conditionals and while statements. All bindings must be definite
         # at each read; branch-local C storage is declared at function scope.
         for stmt in statements:
             self.expressions.clear()
@@ -126,8 +128,25 @@ class _Emitter:
                 if any(yes[name] != no[name] for name in yes.keys() & no.keys()):
                     raise ValueError("Direct C branch rebinds a parameter on only one path")
                 self.names = {name: yes[name] for name in yes.keys() & no.keys()}
+            elif isinstance(stmt, ast.While) and not stmt.orelse:
+                self.has_loops = True
+                previous = self.names.copy()
+                # Re-evaluate the condition on each iteration, with a single
+                # function-wide counter shared by all nested loops.
+                self.lines.append("for (;;) {")
+                test = self.condition(stmt.test)
+                self.lines.append(f"if (!({test})) break;")
+                self.lines.append("if (loop_budget == 0) Py_RETURN_NOTIMPLEMENTED;")
+                self.lines.append("--loop_budget;")
+                self.statements(stmt.body, depth+1)
+                # The loop may execute zero times. Only existing, stable
+                # storage is available both at the back edge and after it.
+                if any(self.names.get(name) != storage for name, storage in previous.items()):
+                    raise ValueError("Direct C loop changes a pre-existing binding's storage; initialize locals before the loop")
+                self.names = previous
+                self.lines.append("}")
             else:
-                raise ValueError("Direct C supports only simple assignments and if statements before return")
+                raise ValueError("Direct C supports only simple assignments, if statements and bounded while statements before return")
 
     def expression(self, node, depth=0):
         self.count += 1
@@ -154,8 +173,6 @@ class _Emitter:
             self.lines.append("}")
             self.expressions.clear()
             return temp
-        # Cache only checked arithmetic over immutable integer values within
-        # this expression. The key uses generated operand names, not source.
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
             value = self.expression(node.operand, depth+1)
             a, b, helper = "0LL", value, "sub_i"
@@ -236,13 +253,15 @@ def _function(fn, index):
                   "long long item;",
                   "status = exact_i(is_list ? PyList_GET_ITEM(seq, i) : PyTuple_GET_ITEM(seq, i), &item);",
                   "if (status < 0) return NULL;", "if (!status) Py_RETURN_NOTIMPLEMENTED;"]
+    if emitter.has_loops:
+        lines.append(f"unsigned long loop_budget = {MAX_LOOP_ITERATIONS}UL;")
     lines += [f"long long {local};" for local in emitter.locals.values()]
     lines += emitter.lines
     if reduction:
         lines += [f"if (!add_i(total, {result}, &total)) Py_RETURN_NOTIMPLEMENTED;", "}",
                   "if (PyErr_CheckSignals() < 0) return NULL;", "return PyLong_FromLongLong(total);"]
     else:
-        lines += [f"return PyLong_FromLongLong({result});"]
+        lines += ["if (PyErr_CheckSignals() < 0) return NULL;", f"return PyLong_FromLongLong({result});"]
     lines += ["}"]
     return "\n".join(lines), len(names)
 
@@ -272,8 +291,8 @@ def plan_direct_c(source: bytes, module: str) -> DirectPlan:
         functions.append((fn.name, arity))
         code.append(compiled)
         methods.append(f'    {{"{fn.name}", fn{index}, METH_VARARGS, NULL}},')
-    # Include the emitted implementation in the name so a changed compiler
-    # does not accidentally reuse an older companion for identical source.
+    # Include the emitted implementation in the name so compiler changes
+    # do not accidentally reuse an older companion for identical source.
     digest = hashlib.sha256(module.encode("ascii") + b"\0" + source + b"\0" + "\n".join(code).encode("ascii"))
     companion = "_repy_c_" + digest.hexdigest()[:32]
     code += ["static PyMethodDef methods[] = {", *methods, "    {NULL, NULL, 0, NULL}", "};",
