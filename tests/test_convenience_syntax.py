@@ -120,3 +120,51 @@ unless ["y"] = {
         for opener in ("unless False {", "if True {"):
             with self.subTest(opener=opener), self.assertRaisesRegex(SyntaxError, "module level"):
                 repy.parse(opener + "\ninclude 'missing.cdata'\n    pass\n}\n")
+
+    def test_until_truth_testing_and_else(self):
+        ns = self.run_source("""
+events = []
+def done():
+    events.append("check")
+    return events.count("body") == 3
+until done() { # loop condition
+    events.append("body")
+    continue
+}
+else {
+    events.append("else")
+}
+until True:
+    raise AssertionError("must not run")
+until False:
+    events.append("break")
+    break
+else:
+    raise AssertionError("must not run")
+""")
+        self.assertEqual(ns["events"], ["check", "body", "check", "body",
+                                        "check", "body", "check", "else", "break"])
+
+    def test_until_pipeline_and_mixed_python(self):
+        source = """
+until = {}
+if True {
+    until ["key"] = 4
+    until ["key"] |> bool {
+        raise AssertionError("must not run")
+    }
+}
+until: dict
+literal = "until False {"
+"""
+        ns = self.run_source(source)
+        self.assertEqual(ns["until"], {"key": 4})
+        self.assertEqual(ns["literal"], "until False {")
+        plain = "until = [1, 2]\nvalue = until[0]\n"
+        self.assertEqual(repy.parse(plain), plain)
+
+    def test_until_rejects_nested_include(self):
+        for source in ("until True {\n    include 'missing.cdata'\n}\n",
+                       "until True {\ninclude 'missing.cdata'\n    pass\n}\n"):
+            with self.assertRaisesRegex(SyntaxError, "module level"):
+                repy.parse(source)
