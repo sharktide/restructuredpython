@@ -209,3 +209,50 @@ if enabled:
         run(False, True)
         paths[1].unlink()
         run(False, False)
+
+
+    def test_direct_c_control_flow_validation(self):
+        from restructuredpython.direct_c import plan_direct_c
+        source = b"def f(x,y):\n    if x > 0:\n        local = x+y\n    else:\n        local = y-x\n    return local*2\n"
+        plan = plan_direct_c(source, "demo")
+        self.assertIn("if ((a0 > (0LL)))", plan.c_source)
+        for invalid in (
+            b"def f(x):\n    if x:\n        y = 1\n    return y+1\n",
+            b"def f(x):\n    if x:\n        x = 2\n    return x+1\n",
+            b"def f(x):\n    y = other(x)\n    return y+1\n",
+            b"def f(x):\n    while x:\n        x -= 1\n    return x+1\n",
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                plan_direct_c(invalid, "demo")
+
+    @unittest.skipUnless(os.getenv("REPY_TEST_AOT") == "1", "AOT compiler CI only")
+    def test_direct_c_control_flow_native_parity(self):
+        self.source.write_text(
+            "def branch(x,y):\n"
+            "    if x > 0:\n        local = x+y\n"
+            "    else:\n        local = y-x\n"
+            "    local = local*2\n"
+            "    return local + (10//x if x != 0 else 0)\n"
+            "def reduce(values, scale):\n"
+            "    total = 0\n    for x in values:\n"
+            "        total += (x*scale if x > 0 else 0)\n"
+            "    return total\n", encoding="utf-8")
+        dest = self.root / "direct-flow"
+        build_module(self.source, dest, backend="c")
+        program = r"""
+import demo, importlib, random, sys
+native = importlib.import_module(next(n for n in sys.modules if n.startswith('_repy_c_')))
+rng = random.Random(29)
+for x,y in [(0,2), (2**90,3), (-2**63,1), (True, 1), (2.5,3)] + [(rng.randrange(-10000,10000),rng.randrange(-10000,10000)) for _ in range(200)]:
+    expected = (x+y if x>0 else y-x)*2 + (10//x if x!=0 else 0)
+    assert demo.branch(x,y) == expected
+assert native.branch(0,2) == 4
+assert native.branch(3,2) == 13
+assert native.branch(2**90,3) is NotImplemented
+assert native.reduce([-2,0,1,4],3) == 15
+assert demo.reduce([2**90],3) == 3*2**90
+"""
+        result = subprocess.run([sys.executable, "-c", program], cwd=dest,
+                                capture_output=True, text=True,
+                                env={**os.environ, "REPY_PURE_PYTHON": "0"})
+        self.assertEqual(result.returncode, 0, result.stderr)

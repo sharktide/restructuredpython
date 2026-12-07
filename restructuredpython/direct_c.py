@@ -79,6 +79,53 @@ class _Emitter:
         self.names = names
         self.lines = []
         self.count = 0
+        self.locals = {}
+        self.statement_count = 0
+
+    def condition(self, node, depth=0):
+        if isinstance(node, ast.Compare) and len(node.ops) == 1:
+            operators = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<",
+                         ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
+            op = operators.get(type(node.ops[0]))
+            if op is None:
+                raise ValueError("Unsupported direct C comparison")
+            a = self.expression(node.left, depth+1)
+            b = self.expression(node.comparators[0], depth+1)
+            return f"({a} {op} {b})"
+        return self.expression(node, depth+1)
+
+    def statements(self, statements, depth=0):
+        # Only assignments and if statements. All bindings must be definite
+        # at each read; branch-local C storage is declared at function scope.
+        for stmt in statements:
+            self.statement_count += 1
+            if self.statement_count > 64 or depth > MAX_DEPTH:
+                raise ValueError("Direct C statement budget exceeded")
+            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+                name = stmt.targets[0].id
+                value = self.expression(stmt.value)
+                if name not in self.locals:
+                    self.locals[name] = f"local{len(self.locals)}"
+                self.names[name] = self.locals[name]
+                self.lines.append(f"{self.names[name]} = {value};")
+            elif isinstance(stmt, ast.If):
+                test = self.condition(stmt.test)
+                previous = self.names.copy()
+                self.lines.append(f"if ({test}) {{")
+                self.statements(stmt.body, depth+1)
+                yes = self.names.copy()
+                self.lines.append("} else {")
+                self.names = previous.copy()
+                self.statements(stmt.orelse, depth+1)
+                no = self.names.copy()
+                self.lines.append("}")
+                # If a parameter is rebound on only one path, the C value
+                # cannot be represented by one definite storage location.
+                if any(yes[name] != no[name] for name in yes.keys() & no.keys()):
+                    raise ValueError("Direct C branch rebinds a parameter on only one path")
+                self.names = {name: yes[name] for name in yes.keys() & no.keys()}
+            else:
+                raise ValueError("Direct C supports only simple assignments and if statements before return")
 
     def expression(self, node, depth=0):
         self.count += 1
@@ -88,6 +135,18 @@ class _Emitter:
             return self.names[node.id]
         if isinstance(node, ast.Constant) and type(node.value) is int and -2**31 <= node.value < 2**31:
             return f"({node.value}LL)"
+        if isinstance(node, ast.IfExp):
+            test = self.condition(node.test, depth+1)
+            temp = f"choice{self.count}_{len(self.lines)}"
+            self.lines.append(f"long long {temp};")
+            self.lines.append(f"if ({test}) {{")
+            yes = self.expression(node.body, depth+1)
+            self.lines.append(f"{temp} = {yes};")
+            self.lines.append("} else {")
+            no = self.expression(node.orelse, depth+1)
+            self.lines.append(f"{temp} = {no};")
+            self.lines.append("}")
+            return temp
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
             value = self.expression(node.operand, depth+1)
             a, b, helper = "0LL", value, "sub_i"
@@ -114,7 +173,7 @@ def _function(fn, index):
         raise ValueError("Direct C functions require 1–8 simple unannotated parameters and no decorators")
     names = [arg.arg for arg in args.args]
     body = _body(fn)
-    reduction = len(body) == 3
+    reduction = len(body) == 3 and isinstance(body[1], ast.For)
     if reduction:
         init, loop, ret = body
         if not (isinstance(init, ast.Assign) and len(init.targets) == 1
@@ -131,10 +190,11 @@ def _function(fn, index):
                 or not isinstance(update.op, ast.Add)):
             raise ValueError("Unsupported direct C reduction body")
         expression = update.value
-    elif len(body) == 1 and isinstance(body[0], ast.Return):
-        expression = body[0].value
+    elif body and isinstance(body[-1], ast.Return):
+        expression = body[-1].value
         # Returning a parameter directly must preserve object identity.
         if not isinstance(expression, (ast.BinOp, ast.UnaryOp)):
+            # Keep scalar return types and identity contract unchanged.
             raise ValueError("Direct C scalar functions must return an arithmetic expression")
     else:
         raise ValueError("Direct C supports single-return functions or one sum reduction")
@@ -142,6 +202,8 @@ def _function(fn, index):
     if reduction:
         bindings[item] = "item"
     emitter = _Emitter(bindings)
+    if not reduction:
+        emitter.statements(body[:-1])
     result = emitter.expression(expression)
     lines = [f"static PyObject *fn{index}(PyObject *self, PyObject *args) {{",
              "(void)self;", f"if (PyTuple_GET_SIZE(args) != {len(names)}) Py_RETURN_NOTIMPLEMENTED;",
@@ -160,6 +222,7 @@ def _function(fn, index):
                   "long long item;",
                   "status = exact_i(is_list ? PyList_GET_ITEM(seq, i) : PyTuple_GET_ITEM(seq, i), &item);",
                   "if (status < 0) return NULL;", "if (!status) Py_RETURN_NOTIMPLEMENTED;"]
+    lines += [f"long long {local};" for local in emitter.locals.values()]
     lines += emitter.lines
     if reduction:
         lines += [f"if (!add_i(total, {result}, &total)) Py_RETURN_NOTIMPLEMENTED;", "}",
