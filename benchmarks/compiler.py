@@ -49,9 +49,18 @@ def main():
     )
     native_compile = median_seconds(lambda: parser.parse_repython(code), args.repeat)
 
+    with patch.multiple(parser, _group_bounds=parser._group_bounds_python,
+                        _expression_separators=parser._expression_separators_python,
+                        _coalesce_positions=parser._coalesce_positions_python):
+        assert parser.parse_repython(code) == native
+        old_native_compile = median_seconds(lambda: parser.parse_repython(code), args.repeat)
+
     with patch.multiple(parser, _lex_line=parser._lex_line_python,
                         _depth_after=parser._depth_after_python,
-                        _pipeline_positions=parser._pipeline_positions_python):
+                        _pipeline_positions=parser._pipeline_positions_python,
+                        _group_bounds=parser._group_bounds_python,
+                        _expression_separators=parser._expression_separators_python,
+                        _coalesce_positions=parser._coalesce_positions_python):
         reference = parser.parse_repython(code)
         if native != reference:
             raise AssertionError("native and Python outputs differ")
@@ -66,6 +75,7 @@ def main():
     for label, reference_time, native_time in (
         ("Lexical/structural scan", python_scan, native_scan),
         ("Full transpilation", python_compile, native_compile),
+        ("New expression scans", old_native_compile, native_compile),
     ):
         print(f"{label:<24} {reference_time:>12.6f} {native_time:>12.6f} "
               f"{reference_time / native_time:>9.2f}x")

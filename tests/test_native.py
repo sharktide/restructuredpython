@@ -54,6 +54,24 @@ class NativeParityTests(unittest.TestCase):
                     self.assertEqual(parser._native.depth_after(mask, depth),
                                      parser._depth_after_python(mask, depth))
 
+    def test_native_expression_scans(self):
+        rng = random.Random(625)
+        fixtures = ["", "x??=y", "x ??? y", "x := 1", "x, y in data |> f",
+                    "(a, [b, c]), {x:y}", "([)]", "]??x", "😀(变量),é",
+                    "(" * 4096 + ")" * 4096, "\ud800??x", "\0:=x"]
+        alphabet = list("abc[]{}()|>=?:;,") + ["😀", "é", "中", "\0"]
+        fixtures.extend("".join(rng.choices(alphabet, k=rng.randrange(500)))
+                        for _ in range(2000))
+        for native, reference in (
+            (parser._native.group_bounds, parser._group_bounds_python),
+            (parser._native.expression_separators, parser._expression_separators_python),
+            (parser._native.coalesce_positions, parser._coalesce_positions_python),
+        ):
+            for value in fixtures:
+                self.assertEqual(native(value), reference(value), (native, repr(value)))
+            with self.assertRaises(TypeError):
+                native(42)
+
     def test_complete_transpilation(self):
         code = '''if True {
     name = "你好 👋" |> str.strip
@@ -65,7 +83,10 @@ class NativeParityTests(unittest.TestCase):
         actual = parser.parse_repython(code)
         with patch.multiple(parser, _lex_line=parser._lex_line_python,
                             _depth_after=parser._depth_after_python,
-                            _pipeline_positions=parser._pipeline_positions_python):
+                            _pipeline_positions=parser._pipeline_positions_python,
+                            _group_bounds=parser._group_bounds_python,
+                            _expression_separators=parser._expression_separators_python,
+                            _coalesce_positions=parser._coalesce_positions_python):
             expected = parser.parse_repython(code)
         self.assertEqual(actual, expected)
         compile(actual, "<native-parity>", "exec")

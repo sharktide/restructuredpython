@@ -398,6 +398,52 @@ _STATEMENT_PREFIX = re.compile(r"\s*(?:return|yield(?:\s+from)?|assert|raise|if|
 _FOR_PREFIX = re.compile(r"\s*(?:async\s+)?for\b")
 
 
+def _group_bounds_python(mask):
+    stack = []
+    groups = []
+    for index, char in enumerate(mask):
+        if char in _PAIRS:
+            stack.append((index, _PAIRS[char]))
+        elif stack and char == stack[-1][1]:
+            opening, _ = stack.pop()
+            if not stack:
+                groups.append((opening, index))
+    return groups
+
+
+def _expression_separators_python(mask):
+    depth = 0
+    separators = []
+    for index, char in enumerate(mask):
+        if char in _PAIRS:
+            depth += 1
+        elif char in _PAIRS.values():
+            depth = max(0, depth - 1)
+        elif depth == 0 and char in ",;:":
+            if char == ":" and mask[index + 1:index + 2] == "=":
+                continue
+            separators.append(index)
+    return separators
+
+
+def _coalesce_positions_python(mask):
+    depth = 0
+    positions = []
+    for i, char in enumerate(mask):
+        if char in _PAIRS:
+            depth += 1
+        elif char in _PAIRS.values():
+            depth -= 1
+        elif depth == 0 and mask[i:i + 2] == "??" and mask[i + 2:i + 3] != "=":
+            positions.append(i)
+    return positions
+
+
+_group_bounds = _native.group_bounds if NATIVE_AVAILABLE else _group_bounds_python
+_expression_separators = _native.expression_separators if NATIVE_AVAILABLE else _expression_separators_python
+_coalesce_positions = _native.coalesce_positions if NATIVE_AVAILABLE else _coalesce_positions_python
+
+
 def _apply_pipeline(value, callable_expr):
     """An explicit ? argument inserts the piped expression exactly once."""
     # Use the source lexer, not raw replacement: ? in strings is data.
@@ -426,15 +472,7 @@ def _apply_pipeline(value, callable_expr):
 
 def _coalesce_segment(text, mask):
     """Lower a None-only expression with a simple-name left operand."""
-    depth = 0
-    positions = []
-    for i, char in enumerate(mask):
-        if char in _PAIRS:
-            depth += 1
-        elif char in _PAIRS.values():
-            depth -= 1
-        elif depth == 0 and mask[i:i + 2] == "??" and mask[i + 2:i + 3] != "=":
-            positions.append(i)
+    positions = _coalesce_positions(mask)
     if not positions:
         return text
     if len(positions) > 1:
@@ -503,15 +541,7 @@ def _lower_group(text, mask, *, statement=False, nesting=0, coalesce=False):
     if nesting >= 200:
         raise SyntaxError("Pipeline nesting exceeds maximum depth (200)")
     # All positions refer to original code points.
-    stack = []
-    groups = []
-    for index, char in enumerate(mask):
-        if char in _PAIRS:
-            stack.append((index, _PAIRS[char]))
-        elif stack and char == stack[-1][1]:
-            opening, _ = stack.pop()
-            if not stack:
-                groups.append((opening, index))
+    groups = _group_bounds(mask)
     # Rewrite child groups and hide their interiors in the parent mask.
     # Preserve their opening/closing delimiters and the outer source text.
     for opening, closing in reversed(groups):
@@ -524,22 +554,9 @@ def _lower_group(text, mask, *, statement=False, nesting=0, coalesce=False):
         mask = mask[:opening + 1] + " " * len(inner) + mask[closing:]
 
     # Separate expressions only at depth zero. Do not split a walrus operator.
-    depth = 0
-    separators = []
-    for index, char in enumerate(mask):
-        if char in _PAIRS:
-            depth += 1
-        elif char in _PAIRS.values():
-            depth = max(0, depth - 1)
-        elif depth == 0 and char in ",;:":
-            if char == ":" and mask[index + 1:index + 2] == "=":
-                continue
-            # A comma in the target of a for statement is not an expression
-            # boundary. Keep it together until the iterable begins.
-            if char == "," and statement and _FOR_PREFIX.match(mask):
-                if not re.search(r"\bin\b", mask[:index]):
-                    continue
-            separators.append(index)
+    separators = _expression_separators(mask)
+    if statement and _FOR_PREFIX.match(mask):
+        separators = [index for index in separators if mask[index] != "," or re.search(r"\bin\b", mask[:index])]
     result = []
     start = 0
     for stop in [*separators, len(text)]:
