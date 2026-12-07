@@ -7,6 +7,8 @@ import argparse
 import io
 import importlib.machinery
 import keyword
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
 import os
 import re
 import shutil
@@ -185,9 +187,18 @@ def _publish_directory(output, destination):
         raise
 
 
+def _stage_batch_worker(task):
+    source, build, output, typed, python_only, optimization, backend = task
+    return _stage_module(source, source.stem, [source.stem], build, output,
+                         typed=typed, python_only=python_only,
+                         optimization=optimization, backend=backend)
+
+
 def build_modules(filenames, output_dir, *, typed=False, python_only=False,
-                  optimization=None, backend="cython"):
+                  optimization=None, backend="cython", workers=1):
     """Build independent flat modules before publishing any output."""
+    if type(workers) is not int or not 1 <= workers <= 8:
+        raise ValueError("AOT workers must be an integer from 1 to 8")
     if type(filenames) not in (list, tuple) or not 1 <= len(filenames) <= 64:
         raise ValueError("Batch AOT accepts a list or tuple of 1–64 source paths")
     if backend not in {"cython", "c"}:
@@ -217,14 +228,29 @@ def build_modules(filenames, output_dir, *, typed=False, python_only=False,
         output = staging / "output"
         output.mkdir()
         occupied = set()
-        for index, source in enumerate(sources):
-            paths = _stage_module(source, source.stem, [source.stem], staging / f"b{index}", output,
-                                  typed=typed, python_only=python_only,
-                                  optimization=optimization, backend=backend)
+        parallel = workers > 1 and len(sources) > 1
+        tasks = [(source, staging / f"b{index}",
+                  staging / f"o{index}" if parallel else output,
+                  typed, python_only, optimization, backend)
+                 for index, source in enumerate(sources)]
+        if parallel:
+            # Toolchains may modify process-wide settings. Spawn isolated
+            # workers instead of using threads; only the parent publishes.
+            with ProcessPoolExecutor(max_workers=min(workers, len(tasks)),
+                                     mp_context=multiprocessing.get_context("spawn")) as pool:
+                results = list(pool.map(_stage_batch_worker, tasks))
+        else:
+            results = [_stage_batch_worker(task) for task in tasks]
+        for task, paths in zip(tasks, results):
             for path in paths:
                 if path.name.casefold() in occupied or path.parent != Path("."):
                     raise ValueError("Batch AOT artifact name collision or unexpected path")
                 occupied.add(path.name.casefold())
+                if parallel:
+                    artifact = task[2] / path
+                    if not artifact.is_file() or not artifact.resolve().is_relative_to(task[2].resolve()):
+                        raise RuntimeError("Unexpected parallel AOT artifact")
+                    shutil.copyfile(artifact, output / path)
                 artifacts.append(path.name)
         _publish_directory(output, destination)
     return [destination / name for name in artifacts]
@@ -234,6 +260,8 @@ def main(argv=None):
     cli = argparse.ArgumentParser(prog="repy-aot", description="Build trusted REPY or Python modules ahead of time.")
     cli.add_argument("filename", nargs="+")
     cli.add_argument("--batch", action="store_true", help="Build up to 64 independent flat modules together")
+    cli.add_argument("--workers", type=int, choices=range(1, 9), default=1,
+                     help="Independent batch AOT workers (default: 1)")
     cli.add_argument("--output-dir", required=True, help="A new output directory")
     cli.add_argument("--module", help="Dotted Python import name (default: source stem)")
     cli.add_argument("--overlay", action="store_true", help="Emit a dotted module for overlay into an existing package tree")
@@ -246,12 +274,15 @@ def main(argv=None):
     args = cli.parse_args(argv)
     if args.batch and (args.module is not None or args.overlay):
         cli.error("--batch does not support --module or --overlay")
+    if not args.batch and args.workers != 1:
+        cli.error("--workers requires --batch")
     if not args.batch and len(args.filename) != 1:
         cli.error("Multiple sources require --batch")
     try:
         if args.batch:
             files = build_modules(args.filename, args.output_dir, typed=args.typed,
-                                  python_only=args.python_only, optimization=args.optimization, backend=args.backend)
+                                  python_only=args.python_only, optimization=args.optimization, backend=args.backend,
+                                  workers=args.workers)
         else:
             files = build_module(args.filename[0], args.output_dir, module=args.module,
                                  typed=args.typed, python_only=args.python_only, overlay=args.overlay,
