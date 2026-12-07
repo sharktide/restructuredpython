@@ -47,3 +47,13 @@ Debugging
 Debug generated Python. AST transformations can reformat code and change
 line numbers. Profiling locations refer to generated Python, including
 flattened headers. Use -O0 and remove explicit directives to isolate issues.
+
+Compatibility verification
+--------------------------
+
+The regression suite compiles a corpus of actual CPython standard-library
+source on each supported Python version, without executing the corpus.
+It checks exact O0 text preservation (with normalized line endings), AST
+parity and successful Python compilation. It also covers version-specific
+syntax and identifiers resembling REPY keywords. This is a regression gate,
+not a proof of compatibility with every possible program or mixed-syntax file.
