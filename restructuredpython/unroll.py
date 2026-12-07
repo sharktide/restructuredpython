@@ -2,6 +2,7 @@
 import ast
 import copy
 import unicodedata
+from .generated_names import numbered_marker, occupied_numbers
 
 DEFAULT_MAX_UNROLL = 128
 HARD_MAX_UNROLL = 4096
@@ -47,13 +48,7 @@ def directive_unroll(options, limit):
 
 
 def marker_name(source):
-    source = unicodedata.normalize("NFKC", source)
-    index = 0
-    while True:
-        name = f"_repy_unroll_marker_{index}"
-        if name not in source:
-            return name
-        index += 1
+    return numbered_marker(source, "_repy_unroll_marker_")
 
 
 def expand_unroll(source, marker):
@@ -61,16 +56,16 @@ def expand_unroll(source, marker):
     tree = ast.parse(source)
     normalized_source = unicodedata.normalize("NFKC", source)
     serial = 0
+    occupied = occupied_numbers(normalized_source, marker + "_")
     nodes = 0
     size = 0
 
     def unique():
         nonlocal serial
-        while True:
+        serial += 1
+        while serial in occupied:
             serial += 1
-            prefix = f"{marker}_{serial}"
-            if prefix not in normalized_source:
-                return prefix
+        return f"{marker}_{serial}"
 
     def marker_factor(node):
         if (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
