@@ -38,4 +38,18 @@ def adjust(x, bias):
     return value * 2 + (10 // x if x != 0 else 0)
 ```
 
-Statements and expression nodes share bounded compilation budgets. No loops beyond the original single reduction, branch-local early returns, or arbitrary Python objects are accepted. Explicit direct C compilation can differ in immutable object identity, tracing and signal timing; unsupported inputs execute the original Python function.
+Statements and expression nodes share bounded compilation budgets. Branch-local early returns and arbitrary Python objects are not accepted. Explicit direct C compilation can differ in immutable object identity, tracing and signal timing; unsupported inputs execute the original Python function.
+
+## Bounded scalar while loops
+
+```python
+def triangular(n):
+    i = n
+    total = 0
+    while i > 0:
+        total = total + i
+        i = i - 1
+    return total + 0
+```
+
+Scalar functions can also contain nested `while` loops with simple assignments and conditionals. Initialize loop-carried local variables before the loop; the compiler rejects changes to their storage and treats new loop-local bindings as unavailable after the loop. A shared per-invocation budget of 32,768 entered iterations limits native work, including nested loops. If the budget is exhausted, the original Python function restarts from its original arguments. This is not a timeout for the original function. Native computations are exact guarded integer operations with no side effects. `break`, `continue`, `while ... else`, augmented assignment and arbitrary calls remain unsupported. The condition is evaluated afresh on every iteration, and pending signals are checked on entry and before successful return.

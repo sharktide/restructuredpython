@@ -256,3 +256,50 @@ assert demo.reduce([2**90],3) == 3*2**90
                                 capture_output=True, text=True,
                                 env={**os.environ, "REPY_PURE_PYTHON": "0"})
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+    def test_direct_c_loop_validation(self):
+        from restructuredpython.direct_c import plan_direct_c
+        source = b"def f(n):\n    i = n\n    total = 0\n    while i > 0:\n        total = total + i\n        i = i-1\n    return total+0\n"
+        plan = plan_direct_c(source, "demo")
+        self.assertIn("--loop_budget;", plan.c_source)
+        self.assertIn("if (!((", plan.c_source)
+        for invalid in (
+            b"def f(n):\n    while n:\n        n = n-1\n    return n+1\n",
+            b"def f(n):\n    while n:\n        x = 2\n    return x+1\n",
+            b"def f(n):\n    while n:\n        break\n    return n+1\n",
+            b"def f(n):\n    while n:\n        pass\n    else:\n        n = 0\n    return n+1\n",
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                plan_direct_c(invalid, "demo")
+
+    @unittest.skipUnless(os.getenv("REPY_TEST_AOT") == "1", "AOT compiler CI only")
+    def test_direct_c_bounded_loop_parity(self):
+        self.source.write_text(
+            "def triangular(n):\n"
+            "    i = n\n    total = 0\n"
+            "    while i > 0:\n        total = total+i\n        i = i-1\n"
+            "    return total+0\n"
+            "def nested(n,m):\n"
+            "    i = n\n    total = 0\n"
+            "    while i>0:\n        j = m\n        while j>0:\n"
+            "            total = total+i*j\n            j = j-1\n"
+            "        i = i-1\n    return total+0\n", encoding="utf-8")
+        dest = self.root / "direct-loops"
+        build_module(self.source, dest, backend="c")
+        program = r"""
+import demo, importlib, sys
+native = importlib.import_module(next(n for n in sys.modules if n.startswith('_repy_c_')))
+for n in (-3,0,1,29,32768,32769,True,3.5):
+    assert demo.triangular(n) == demo.triangular.__wrapped__(n)
+assert native.triangular(32768) == 32768*32769//2
+assert native.triangular(32769) is NotImplemented
+for n,m in [(0,5),(5,0),(4,7),(180,180),(181,181)]:
+    assert demo.nested(n,m) == demo.nested.__wrapped__(n,m)
+assert native.nested(4,7) == 280
+assert native.nested(181,181) is NotImplemented
+"""
+        result = subprocess.run([sys.executable, "-c", program], cwd=dest,
+                                capture_output=True, text=True,
+                                env={**os.environ, "REPY_PURE_PYTHON": "0"})
+        self.assertEqual(result.returncode, 0, result.stderr)
