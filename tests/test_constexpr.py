@@ -62,3 +62,35 @@ const ZERO = pick(0)
         source = "constexpr duplicate(x) = (x, x, x, x)\nconst VALUE = " + expression
         with self.assertRaisesRegex(SyntaxError, "budget"):
             repy.parse(source)
+
+    def test_extended_compile_time_expressions(self):
+        _, ns = self.execute("""
+constexpr valid(x) = 0 < x <= 100
+constexpr pick(x, y) = x or y
+constexpr index(x, i) = x[i]
+const LIMIT = pick(0, 32)
+const OK = valid(LIMIT)
+const MASK = (1 << 8) - 1
+const POWER = 2 ** 16
+const SHIFT = -8 >> 2
+const LAST = index(("a", "😀"), -1)
+const BYTE = b"ABC"[0]
+const FALSE = False and (1 // 0)
+const TRUE = "yes" or (1 // 0)
+const CHAIN = 9 < 1 < (1 // 0)
+""")
+        expected = dict(LIMIT=32, OK=True, MASK=255, POWER=65536, SHIFT=-2,
+                        LAST="😀", BYTE=65, FALSE=False, TRUE="yes", CHAIN=False)
+        for key, value in expected.items():
+            self.assertEqual(ns[key], value)
+        self.assertTrue(ns["valid"](12))
+        self.assertEqual(ns["index"]([1, 2], 1), 2)
+
+    def test_extended_expression_limits_and_python_passthrough(self):
+        for expression in ("2 ** -1", "2 ** 256", "1 << 256", "1 >> 1000000",
+                           "(1, 2)[True]", "(1, 2)[2]", '"x"[0:1]',
+                           "1[0]", "1 < True", "2 ** (2 ** 100)"):
+            with self.subTest(expression=expression), self.assertRaises(SyntaxError):
+                repy.parse("const VALUE = " + expression)
+        source = "value = 2 ** 1024\nchoice = [] or [1]\nitem = [1, 2][True]\n"
+        self.assertEqual(repy.parse(source), source)
