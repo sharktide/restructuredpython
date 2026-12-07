@@ -243,6 +243,32 @@ def _recognize_float_sum(body, names):
             and isinstance(update.op, ast.Add) and _name(update.value, item))
 
 
+def _recognize_dot_product(body, names):
+    if len(body) != 3 or len(names) != 2 or "zip" in names:
+        return False
+    init, loop, ret = body
+    if not (isinstance(init, ast.Assign) and len(init.targets) == 1
+            and isinstance(init.targets[0], ast.Name) and _constant(init.value, 0)
+            and isinstance(loop, ast.For) and isinstance(loop.target, ast.Tuple)
+            and len(loop.target.elts) == 2 and all(isinstance(x, ast.Name) for x in loop.target.elts)
+            and not loop.orelse and len(loop.body) == 1 and isinstance(ret, ast.Return)):
+        return False
+    acc = init.targets[0].id
+    left, right = (x.id for x in loop.target.elts)
+    if len({acc, left, right, *names}) != 5 or "zip" in {acc, left, right} or not _name(ret.value, acc):
+        return False
+    iterator = loop.iter
+    update = loop.body[0]
+    if not (isinstance(iterator, ast.Call) and _name(iterator.func, "zip")
+            and len(iterator.args) == 2 and not iterator.keywords
+            and all(_name(node, name) for node, name in zip(iterator.args, names))
+            and isinstance(update, ast.AugAssign) and _name(update.target, acc)
+            and isinstance(update.op, ast.Add) and isinstance(update.value, ast.BinOp)
+            and isinstance(update.value.op, ast.Mult)):
+        return False
+    return _name(update.value.left, left) and _name(update.value.right, right)
+
+
 def recognize(fn):
     """Return a kernel ID for a structurally identical supported function."""
     args = fn.args
@@ -252,6 +278,8 @@ def recognize(fn):
         return None
     names = [arg.arg for arg in args.args]
     body = _body(fn)
+    if _recognize_dot_product(body, names):
+        return "dot_ints"
     if _recognize_float_sum(body, names):
         return "sum_floats"
     list_kernel = _recognize_integer_list(body, names)
@@ -373,7 +401,7 @@ def _valid_record_field(value):
 def _valid_kernel_arguments(args):
     if not args or not isinstance(args[0], ast.Constant) or type(args[0].value) is not str:
         return False
-    if args[0].value in {"sum_lengths", "sum_ints", "contains_any", "count_byte", "sum_floats"}:
+    if args[0].value in {"sum_lengths", "sum_ints", "contains_any", "count_byte", "sum_floats", "dot_ints"}:
         return len(args) == 1
     if args[0].value in {"sum_integer_expression", "map_integer_expression", "filter_integer_expression"}:
         if len(args) != 2 or not isinstance(args[1], ast.Tuple):

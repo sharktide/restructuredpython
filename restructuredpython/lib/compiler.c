@@ -969,7 +969,39 @@ static PyObject *native_sum_floats(PyObject *self, PyObject *value) {
     return PyFloat_FromDouble(total);
 }
 
+
+static PyObject *native_dot_ints(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *a, *b, *zip_object;
+    if (!PyArg_ParseTuple(args, "OOO:dot_ints", &a, &b, &zip_object)) return NULL;
+    if (zip_object != (PyObject *)&PyZip_Type) Py_RETURN_NOTIMPLEMENTED;
+    if (PyErr_CheckSignals() < 0) return NULL;
+    Py_ssize_t n = sequence_size(a), m = sequence_size(b);
+    if (n < 0 || m < 0) Py_RETURN_NOTIMPLEMENTED;
+    if (m < n) n = m;
+    if (n > MAX_KERNEL_ITEMS) Py_RETURN_NOTIMPLEMENTED;
+    long long total = 0;
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        PyObject *x = sequence_item(a, i), *y = sequence_item(b, i);
+        if (!x || !y || !PyLong_CheckExact(x) || !PyLong_CheckExact(y)) Py_RETURN_NOTIMPLEMENTED;
+        int overflow = 0;
+        long long left = PyLong_AsLongLongAndOverflow(x, &overflow);
+        if (PyErr_Occurred()) return NULL;
+        if (overflow || left < -2147483648LL || left > 2147483647LL) Py_RETURN_NOTIMPLEMENTED;
+        long long right = PyLong_AsLongLongAndOverflow(y, &overflow);
+        if (PyErr_Occurred()) return NULL;
+        if (overflow || right < -2147483648LL || right > 2147483647LL) Py_RETURN_NOTIMPLEMENTED;
+        long long product = left * right;
+        if ((product > 0 && total > LLONG_MAX - product) ||
+            (product < 0 && total < LLONG_MIN - product)) Py_RETURN_NOTIMPLEMENTED;
+        total += product;
+    }
+    if (PyErr_CheckSignals() < 0) return NULL;
+    return PyLong_FromLongLong(total);
+}
+
 static PyMethodDef methods[] = {
+    {"dot_ints", native_dot_ints, METH_VARARGS, "Guarded integer dot product over built-in zip."},
     {"sum_floats", native_sum_floats, METH_O, "Sum exact finite floats in original order."},
     {"map_integer_expression", native_map_integer_expression, METH_VARARGS, "Map a bounded integer expression."},
     {"filter_integer_expression", native_filter_integer_expression, METH_VARARGS, "Filter exact integers with bounded IR."},
