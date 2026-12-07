@@ -1,43 +1,28 @@
-.parse()
-===============
-
-This function parses reStructuredPython
-
-How to use: 
+parse()
+=======
 
 .. code-block:: python
 
-    import restructuredpython as repy
+   import restructuredpython as repy
+   source = 'value = "  hello  " |> str.strip'
+   result = repy.parse(source, optimization=0)
+   compile(result, "<generated>", "exec")
 
-    code = '''
-    #hello.repy
-    name = "sharktide"
-    def say_hello(name) {
-        print("reStructuredPython is Awesome!")
-        return name
-    }
-    def say_bye(name) {
-    print(f'Bye {name}')
-    }
-    name |> say_hello |> say_bye
-    '''
-    python_code = repy.parse(code)
-    print(python_code)
+Signature:
 
-This will throw only parsing errors.
+.. code-block:: python
 
-Output of running this:
+   parse(source_code, *, filename=".", mode="classic",
+         include_root=None, max_unroll=None, optimization=None)
 
-.. code-block::
+Returns generated Python text without application execution or output
+publication. Use compile() for full Python syntax and scope validation.
 
-    #hello.repy
-    name = "sharktide"
-    def say_hello(name) :
-        print("reStructuredPython is Awesome!")
-        return name
-    def say_bye(name) :
-    print(f'Bye {name}')
-    say_bye(say_hello(name))
+filename gives context for includes. The default uses the working directory.
+include_root selects the allowed source tree; otherwise the nearest project
+config or source directory is used. optimization and max_unroll override
+configured settings. O0 is the default when not configured. mode is
+classic or launch. SyntaxError, ValueError and filesystem errors may occur.
 
-This will only throw errors from the compiler, *not* python. 
-This will still look for included header files in the shell directory.
+For lowering without include expansion or config, use
+parse_repython(code, mode="classic", max_unroll=128).

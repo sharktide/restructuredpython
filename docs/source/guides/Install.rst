@@ -1,45 +1,67 @@
-Installation Guide
-==================
+Installation
+============
 
-To install and use reStructuredPython, follow the steps below:
+Python 3.11 or newer is required. The wheel build matrix targets
+CPython 3.11 through 3.14 on supported platforms. Source installations
+can fall back to Python if the optional C extension cannot be built.
+The base package has no third-party runtime dependencies.
 
-There are two methods: Either use one of the `Installation Wizards <https://github.com/sharktide/restructuredpython/releases/v1.0.0/>`_, (Make sure to pick the right one for your system (.bat or .ps1 for windows, .sh for macOS/Linux, or .ps1 (again)/.jar if you have java or powershell installed) or follow the steps below.
-1. **Install reStructuredPython:**
-
-Open your terminal or command prompt and run the following command to install reStructuredPython using pip:
-
-.. code-block:: shell
-
-    pip install --upgrade restructuredpython
-
-2. **Compile reStructuredPython Code:**
-
-After installation, you can compile ``.repy`` files to standard Python code. Navigate to your project directory and run:
+Isolated environment
+--------------------
 
 .. code-block:: shell
 
-    repy path/to/your_file.repy
+   python -m venv .venv
 
-Replace ``path/to/your_file.repy`` with the path to your reStructuredPython file. This command will generate a corresponding ``.py`` file that you can execute with the standard Python interpreter.
+On Linux/macOS:
 
-3. (Optional) Install Visual Studio Code Extension:
+.. code-block:: shell
 
-For enhanced development experience, including syntax highlighting, you can install the reStructuredPython extension for Visual Studio Code from the `Visual Studio Marketplace <https://marketplace.visualstudio.com/items?itemName=RihaanMeher.restructuredpython>`_
+   source .venv/bin/activate
 
-4. Test
+On Windows PowerShell:
 
-Consider the following reStructuredPython code in ``example.repy``:
+.. code-block:: powershell
 
-.. code-block:: repy
+   .\.venv\Scripts\Activate.ps1
 
-    x = int(input("Enter a number: "))
-    if (x > 0) {
-        print("Positive number")
-    } else if (x < 0) {
-        print("Negative number")
-    } else {
-        print("Zero")
-    }
+Install and verify:
 
-Running ``repy example.repy`` compiles this into standard Python code, which can then be executed as usual.
+.. code-block:: shell
 
+   python -m pip install --upgrade restructuredpython
+   repy --version
+   repy --help
+   repycl --help
+   python -c "from restructuredpython.parser import NATIVE_AVAILABLE; print(NATIVE_AVAILABLE)"
+
+False means the compiler is using the reference backend; it does not
+mean the installation is broken.
+
+Optional AOT toolchain
+----------------------
+
+.. code-block:: shell
+
+   python -m pip install "restructuredpython[aot]"
+   repy-aot --help
+
+Native builds require a compatible C toolchain. Build only trusted source.
+See :doc:`aot` and :doc:`direct-c`.
+
+Development version
+-------------------
+
+To test an unreleased feature, clone the repository, select a reviewed
+commit and install it into a separate environment:
+
+.. code-block:: shell
+
+   git clone https://github.com/sharktide/restructuredpython.git
+   cd restructuredpython
+   python -m pip install -e .
+   python -m unittest discover -s tests -v
+
+Pin a reviewed commit or release for deployment. See :doc:`editor`
+for the independently versioned editor extension and :doc:`troubleshooting`
+for command-path issues.

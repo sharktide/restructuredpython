@@ -1,40 +1,39 @@
-Header Files
+Header files
 ============
 
-    reStructuredPython offers a new and exciting feature not present in regular python. The addition of header files, written in a ``.cdata`` or ``.repy`` file extension are regular ``.repy`` files written in reStructuredPython that are compiled and automatically prepended in the final compilation of a ``.repy`` file.
+Includes reuse source text, not independent Python modules.
 
-    Example usage:
+Save shared.cdata:
 
-    .. code-block:: repy
+.. code-block:: repy
 
-        include 'path/to/my/file.repy'
+   def decorate(value) {
+       return "[" + value + "]"
+   }
 
-        afunctiondefinedintheheaderfile()
+Save main.repy in the same directory:
 
-    ``file.cdata``:
+.. code-block:: repy
 
-    .. code-block:: repy
+   include 'shared.cdata'
+   print(decorate("hello"))
 
-        def afunctiondefinedintheheaderfile() {
-            print('This function was made in a header file')
-        }
-    
-    Result:
+The transpiled header is prepended. Top-level definitions and statements
+share the generated module namespace. Runtime execution executes those
+statements normally. Use Python imports for independent namespaces.
 
-    .. code-block:: python
+Resolution and limits
+---------------------
 
-        def afunctiondefinedintheheaderfile() :
-            print('This function was made in a header file')
+* Includes are module-level, UTF-8 and restricted to .cdata, .repy and .py.
+* Nested includes resolve relative to the including file.
+* The nearest repyconfig.toml or source directory defines the root.
+* Escaping paths and symlinks are rejected; resolved paths are
+  deduplicated, cycles rejected, and depth bounded to 64.
+* Bundled dotted names resolve within the bundled header tree.
+* Compile-time declaration contexts are independent per source unit.
 
-        afunctiondefinedintheheaderfile()
-
-Security and path resolution
-----------------------------
-
-Includes are limited to regular source files (``.cdata``, ``.repy`` or
-``.py``) inside the nearest configured project root, or the source directory when no config exists. Nested
-includes resolve relative to the including file. Project compilation uses
-the directory containing repyconfig.toml as the root; Python callers may explicitly pass
-``include_root`` to ``parse`` or ``compile_file``. Bundled dotted headers
-remain available. Paths and symbolic links outside these roots are rejected.
-This is file-path confinement, not a sandbox for executing untrusted code.
+Python callers may explicitly pass include_root. Projects use the
+config directory. Header caching is optional, build-local and does not
+bypass path checks. See :doc:`../../guides/header-cache` and
+:doc:`../../guides/security`.

@@ -1,7 +1,29 @@
 Changelog
-=============================
+=========
 
-*Note: This changelog skips version 0.1.1*
+Development (main)
+------------------
+
+These are development changes, not a new published release.
+
+* Python-first O0 passthrough, UTF-8 source, confined headers,
+  staged output publication and conservative source maps.
+* Pipeline placeholders, None-only operators, unless/until,
+  bounded const/constexpr, lazy logic, chained comparisons,
+  indexing, integer powers and shifts.
+* O1–O3 AST passes, explicit unrolling, guarded byte/integer counts,
+  integer/float reductions, dot products, map/filter, nested records
+  and fused reductions.
+* Direct C and optional Cython AOT, typed and batch builds,
+  structured concurrency, profiling and inspection.
+* Native lexical batching, formatted-string handling, sparse lowering,
+  bounded build caches, project workers and incremental output.
+
+Historical releases
+-------------------
+
+Earlier release notes below are historical and do not override
+the current reference.
 
 reStructuredPython 2
 --------------------

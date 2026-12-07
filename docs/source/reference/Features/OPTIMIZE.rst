@@ -1,48 +1,55 @@
 Optimization directives
 =======================
 
-All optimization directives are explicit opt-ins. Ordinary Python is
-unchanged without them.
+All optimization directives are explicit source-level opt-ins.
 
 Native functions
 ----------------
 
 .. code-block:: repy
 
-    <OPTIMIZE native=True>
-    def count(values) {
-        total = 0
-        for value in values {
-            total += len(value)
-        }
-        return total
-    }
+   <OPTIMIZE native=True>
+   def count(values) {
+       total = 0
+       for value in values {
+           total += len(value)
+       }
+       return total
+   }
 
-See :doc:`../../guides/native-runtime` for supported shapes and fallback rules.
+Use a recognized module-level synchronous function without additional
+decorators. Unsupported source shapes fail compilation; unsupported
+runtime inputs fall back to the Python body. The REPY runtime is
+required. See :doc:`../../guides/native-runtime` for the kernel catalog.
 
 Loop unrolling
 --------------
 
 .. code-block:: repy
 
-    <OPTIMIZE unroll=4>
-    for value in values {
-        consume(value)
-    }
+   values = []
+   <OPTIMIZE unroll=4>
+   for value in range(10) {
+       if value == 3:
+           continue
+       values.append(value)
+   }
+   assert values == [i for i in range(10) if i != 3]
 
-The default maximum unroll factor is 128. Set max_unroll in the project
-configuration or --max-unroll on the CLI, up to 4096; a separate expansion
-budget prevents excessive generated code. Unrolling preserves ordinary
-loop control, while generated code may be reformatted.
+Factors greater than 1 expand synchronous for/while loops in their
+original scope. The literal factor limit defaults to 128 and can
+explicitly be raised to 4096. Separate expansion budgets apply.
+Generated locals, formatting, tracing and timing can differ. Factors
+0 or 1 use the legacy wrapper path, not this expansion. profile and
+gct can be boolean literals; caching and parallel execution cannot
+be enabled with unroll greater than 1.
 
-Legacy runtime wrappers
------------------------
+Legacy wrappers
+---------------
 
 Profile, trace, cache, garbage-collection and parallel options are
-explicit runtime features. Legacy loop wrapping can change local scope
-and iteration semantics; do not use it where those properties matter.
-Parallel execution is thread-based, not a transactional or CPU-native
-execution mechanism. Caching must be limited to suitable pure functions.
-The runtime package may be needed by the generated code.
-
-See :doc:`../../guides/performance` before deploying optimized code.
+explicit runtime effects. Legacy loop wrapping can change scope and
+iteration behavior. Parallel execution is thread-based, not transactional
+or guaranteed to accelerate CPU work. Prefer dedicated native, unrolling,
+profiling and concurrency facilities for new code.
+See :doc:`../../guides/security`.

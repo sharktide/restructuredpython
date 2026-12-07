@@ -1,35 +1,28 @@
-Function Chaining
-=================
+Pipelines
+=========
 
-    In reStructuredPython 0.7.0, a new feature called function chaning was created. You can chain functions using the ``|>`` operartor to increase readablility and efficency
+A pipeline nests normal Python calls.
 
-    Example:
+.. code-block:: repy
 
-    .. code-block:: repy
+   result = "  hello  " |> str.strip |> str.upper
 
-        def preprocess(data) {
-            return data * 2
-        }
-        def analyze(data) {
-            return data + 3
-        }
-        def summarize(data) {
-            return f"Result: {data}"
-        }
-        result = 5 |> preprocess |> analyze |> summarize
-        print(result)
+Equivalent Python:
 
-    This compiles into:
+.. code-block:: python
 
-    .. code-block:: python
+   result = str.upper(str.strip("  hello  "))
 
-        def preprocess(data) :
-            return data * 2
-        def analyze(data) :
-            return data + 3
-        def summarize(data) :
-            return f"Result: {data}"
-        result = summarize(analyze(preprocess(5)))
-        print(result)
+A bare stage is a callable expression. One unquoted question mark
+may mark a direct positional or named keyword argument:
 
-    This is best used in conjunction with header files.
+.. code-block:: repy
+
+   result = "hello old" |> str.replace(?, "old", "new")
+
+This becomes str.replace("hello old", "old", "new"). Normal nested
+call evaluation order applies, including callable and other argument
+evaluation. The piped expression appears once, but is not guaranteed
+to execute before every callable lookup. Quoted operators are data.
+Pipelines improve readability, not necessarily runtime performance.
+See :doc:`expressions` for placement and coalescing restrictions.
