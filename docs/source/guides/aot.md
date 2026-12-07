@@ -45,3 +45,11 @@ repy-aot processing.py --output-dir build-processing -O2
 Existing `.py` inputs never pass through the REPY syntax parser, never read REPY project optimization settings, and preserve original source bytes as the fallback unless you explicitly select a nonzero `-O` level and a transformation fires. The original input is not overwritten. Native Cython compilation is itself opt-in; it can differ in introspection and unsupported Python constructs, so run application-level compatibility tests before deployment. For `.repy` inputs, `-O` overrides the project's optimization level as usual.
 
 Python files with Cython or distutils directive comments must use `-O0`; combining those directives with AST optimization is rejected so their settings cannot be dropped by AST unparsing. As with all AOT builds, publish into a new directory under a trusted build parent. An abrupt process kill during publication may leave an incomplete output directory; remove only the failed build directory before retrying. Ordinary exceptions clean up the reserved directory. Portable exclusive-directory creation is preferred to a POSIX rename that could overwrite an existing empty directory.
+
+## Batch builds
+
+```shell
+repy-aot alpha.py beta.repy --batch --backend c --output-dir build-kernels
+```
+
+`--batch` accepts up to 64 independent flat module sources and uses each filename stem as its import name. Both backends and Python-only mode are supported. Case-insensitive module and artifact collisions are rejected, and all builds complete in a temporary tree before the new destination is reserved and copied. A compilation failure leaves no destination; an abrupt process kill during final copying can leave an incomplete destination. No existing output directory is overwritten. Batch builds do not resolve imports, infer dependencies, link modules together, or support dotted overlays; install and test the resulting artifacts in their intended environment. The API is `restructuredpython.aot.build_modules([...], output_dir, backend='c')`.
