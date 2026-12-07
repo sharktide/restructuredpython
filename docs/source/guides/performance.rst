@@ -81,6 +81,13 @@ formatted literal is complex or ambiguous, the entire line falls back to
 stateful CPython tokenization. The benchmark measures simple formatted
 source-line iteration independently.
 
+Large expressions containing many ordinary collection elements or call
+arguments and only a few REPY operators now discover affected segments in
+one scan. Untouched segments are copied as contiguous source ranges, with
+no per-element lowering call. Short expressions use a small direct scan.
+The existing delimiter rules, diagnostic order and exact output are retained.
+A report-only 20,000-element fixture measures sparse lowering.
+
 Optimization levels
 -------------------
 
