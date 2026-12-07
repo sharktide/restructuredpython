@@ -184,6 +184,12 @@ class _Optimizer(ast.NodeTransformer):
         if any(not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1
                or not isinstance(stmt.targets[0], ast.Name) for stmt in body[:-1]):
             return
+        # Python class scopes mangle private identifiers in nested methods.
+        # The AST still contains their unmangled spellings, so distinct AST
+        # names may address the same local slot. Conservatively skip them.
+        if any(isinstance(part, ast.Name) and part.id.startswith('__')
+               and not part.id.endswith('__') for stmt in body for part in ast.walk(stmt)):
+            return
         bindings = {}
         rewrites = []
         for stmt in body:

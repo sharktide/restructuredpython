@@ -26,3 +26,5 @@ The local pass deliberately excludes exponentiation, shifts, true division, anno
 ## Modern Python syntax preservation
 
 The AST optimizer does not rewrite annotations, lazy type aliases (Python 3.12+), generic type parameter bounds/defaults (Python 3.12/3.13+) or template-string interpolation subtrees (Python 3.14+). Such constructs have observable deferred evaluation or expression spelling. Other eligible expressions can still be optimized. O0 remains exact source passthrough for ordinary Python; opt-in AST roundtripping may normalize formatting.
+
+O3 local propagation conservatively skips functions containing private double-underscore identifiers, since Python class name mangling can make distinct AST names refer to the same local binding. Other eligible literal optimizations are unaffected.
