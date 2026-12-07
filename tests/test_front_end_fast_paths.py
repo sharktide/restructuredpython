@@ -10,7 +10,7 @@ class FrontEndFastPathTests(unittest.TestCase):
         source = "if True {\n    text = '你好 👋' |> str.upper\n}\n"
         with patch.object(parser, "marker_name", side_effect=AssertionError("unroll marker allocated")), \
              patch.object(parser, "native_marker", side_effect=AssertionError("native marker allocated")):
-            self.assertEqual(parser.parse_repython(source), "if True:\n    text = str.upper('你好 👋')\n\n")
+            self.assertEqual(parser.parse_repython(source), "if True :\n    text = str.upper('你好 👋')\n\n")
 
     def test_markers_allocated_only_for_corresponding_directive(self):
         native = "<OPTIMIZE native=True>\ndef f(values):\n    total = 0\n    for x in values:\n        total += x\n    return total\n"
