@@ -6,7 +6,7 @@ check_syntax()
    import restructuredpython as repy
    repy.check_syntax(["if True {", "    pass", "}"])
 
-Signature: check_syntax(input_lines, mode="classic", *, line_offset=0).
+Signature: ``check_syntax(input_lines, mode="classic", *, line_offset=0)``.
 
 This low-level helper checks a small set of REPY-specific diagnostic
 patterns. Pass an iterable of lines, not a source string. The compiler

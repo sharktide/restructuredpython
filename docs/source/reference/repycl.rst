@@ -22,8 +22,7 @@ next to the source file. Unicode source and input are supported.
 Redirected Windows streams default to UTF-8 unless PYTHONIOENCODING
 is explicitly set.
 
-The API is run_file(filename, args=(), *, max_unroll=None,
-optimization=None). Runs execute in the current interpreter and
+The API is ``run_file(filename, args=(), *, max_unroll=None, optimization=None)``. Runs execute in the current interpreter and
 are serialized, but unrelated threads share process-global state.
 This is not a sandbox. For compile-only validation use
 :doc:`repy` with --check.

@@ -10,40 +10,40 @@ All extensions are optional; ordinary Python remains the default.
    * - Syntax
      - Equivalent or purpose
      - Reference
-   * - if ready { ... }
+   * - ``if ready { ... }``
      - Indented Python compound suite
      - :doc:`Features/control`
-   * - value |> fn
+   * - ``value |> fn``
      - fn(value)
      - :doc:`Features/chaining`
-   * - value |> f(?, 2)
+   * - ``value |> f(?, 2)``
      - f(value, 2)
      - :doc:`Features/expressions`
-   * - (x ?? 5)
+   * - ``(x ?? 5)``
      - x if x is not None else 5
      - :doc:`Features/expressions`
-   * - x ??= 5
+   * - ``x ??= 5``
      - if x is None: x = 5
      - :doc:`Features/convenience-syntax`
-   * - unless ready:
+   * - ``unless ready:``
      - if not (ready):
      - :doc:`Features/convenience-syntax`
-   * - until ready:
+   * - ``until ready:``
      - while not (ready):
      - :doc:`Features/convenience-syntax`
-   * - const LIMIT = 2 ** 8
+   * - ``const LIMIT = 2 ** 8``
      - Build-time immutable value, ordinary binding
      - :doc:`Features/constexpr`
-   * - constexpr f(x) = x * 2
+   * - ``constexpr f(x) = x * 2``
      - Bounded expression function, also emitted at runtime
      - :doc:`Features/constexpr`
-   * - include 'shared.cdata'
+   * - ``include 'shared.cdata'``
      - Root-confined textual header
      - :doc:`Features/headers`
-   * - /* comment */
+   * - ``/* comment */``
      - Standalone comment
      - :doc:`Features/comments`
-   * - <OPTIMIZE native=True>
+   * - ``<OPTIMIZE native=True>``
      - Explicit guarded runtime kernel
      - :doc:`Features/OPTIMIZE`
 

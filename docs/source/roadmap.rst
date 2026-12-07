@@ -2,7 +2,7 @@ Roadmap
 =======
 
 Priorities, not release commitments
-----------------------------------
+-----------------------------------
 
 The primary invariant is ordinary Python compatibility at O0.
 Future features should use explicit syntax or options and document
