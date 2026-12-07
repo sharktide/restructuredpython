@@ -13,6 +13,7 @@ the current working directory. Exclusions are relative to that directory.
     max_unroll = 128
     optimization = 0
     incremental = false
+    workers = 1
 
     [modes.full]
     exclude = []
