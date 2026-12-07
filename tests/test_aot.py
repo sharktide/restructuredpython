@@ -563,3 +563,43 @@ assert demo.weighted([2,3],2)==50
                                 capture_output=True, text=True,
                                 env={**os.environ, "REPY_PURE_PYTHON": "0"})
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+    def test_parallel_batch_aot_python_only(self):
+        from restructuredpython.aot import build_modules
+        paths = []
+        for i in range(4):
+            source = self.root / f"module{i}.py"
+            source.write_text(f"def f(x): return x+{i}\n", encoding="utf-8")
+            paths.append(source)
+        sequential = build_modules(paths, self.root / "serial", python_only=True, backend="c")
+        parallel = build_modules(paths, self.root / "parallel", python_only=True,
+                                 backend="c", workers=2)
+        self.assertEqual([p.name for p in sequential], [p.name for p in parallel])
+        self.assertEqual([p.read_bytes() for p in sequential], [p.read_bytes() for p in parallel])
+        paths[-1].write_text("def bad(x): return arbitrary(x)\n", encoding="utf-8")
+        failed = self.root / "failed"
+        with self.assertRaises(ValueError):
+            build_modules(paths, failed, python_only=True, backend="c", workers=2)
+        self.assertFalse(failed.exists())
+        for workers in (True, 0, 9, 1.5):
+            with self.assertRaises(ValueError):
+                build_modules(paths, failed, python_only=True, workers=workers)
+
+    @unittest.skipUnless(os.getenv("REPY_TEST_AOT") == "1", "AOT compiler CI only")
+    def test_parallel_batch_direct_c_native(self):
+        from restructuredpython.aot import build_modules
+        paths = []
+        for i in range(2):
+            source = self.root / f"m{i}.py"
+            source.write_text(f"def f(x): return x+{i}\n", encoding="utf-8")
+            paths.append(source)
+        output = self.root / "parallel-native"
+        artifacts = build_modules(paths, output, backend="c", workers=2)
+        self.assertEqual(len(artifacts), 4)
+        result = subprocess.run([sys.executable, "-c",
+            "import m0,m1; assert m0.f(10)==10 and m1.f(10)==11; "
+            "assert m0.f.__repy_native_kernel__==m1.f.__repy_native_kernel__=='direct_c'"],
+            cwd=output, capture_output=True, text=True,
+            env={**os.environ, "REPY_PURE_PYTHON": "0"})
+        self.assertEqual(result.returncode, 0, result.stderr)
