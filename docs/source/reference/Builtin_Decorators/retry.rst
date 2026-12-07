@@ -1,39 +1,21 @@
 decorators.retry
 ================
 
-Retry a function a set amount of times if a error occurs with a set delay.
-
-Arguments:
-.. code-block:: python
-    
-    retry(retries=3, delay=1)
-
-Defaults to 3 retries and 1 second delay.
+Retries a synchronous callable when it raises Exception.
 
 .. code-block:: repy
 
-    include 'decorators.retry'
+   include 'decorators.retry'
 
-    @retry(3, 1)
-    def myfunction(*args, **kwargs) {
-        result = "something"
-        if mycondition() {
-            raise SyntaxError('Retry this!')
-        }
-        return result
-    }
+   @retry(retries=3, delay=0)
+   def task() {
+       return 42
+   }
 
-Or you could do this:
-
-.. code-block:: repy
-
-    include 'decorators'
-
-    @decorators.retry(3, 1)
-    def myfunction(*args, **kwargs) {
-        result = "something"
-        if mycondition() {
-            raise SyntaxError('Retry this!')
-        }
-        return result
-    }
+Defaults are three total attempts and a one-second delay. The legacy
+wrapper prints each caught exception, sleeps after each failure
+(including the final one), and raises a generic Exception if all
+attempts fail. It does not preserve the final exception type.
+It does not catch BaseException or implement async scheduling,
+backoff, jitter or retry classifications. Never retry non-idempotent
+side effects without an explicit idempotency strategy.

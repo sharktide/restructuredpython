@@ -1,36 +1,21 @@
 decorators.logging
 ==================
 
-Logs all arguments passed and returned by a function
-
-Main use: debugging
-
-Output format:
-
-.. code-block:: python
-
-    print(f"Calling {func.__name__} with args: {args}, kwargs: {kwargs}")
-    result = func(*args, **kwargs)
-    print(f"{func.__name__} returned {result}")
-
-How to include:
+Prints a synchronous function's name, positional/keyword arguments,
+and returned value on success.
 
 .. code-block:: repy
 
-    include 'decorators.logging'
+   include 'decorators.logging'
 
-    @logging
-    def myfunction(*args, **kwargs) {
-        pass
-    }
+   @logging
+   def double(value) {
+       return value * 2
+   }
 
-Or you could do this:
+   double(3)
 
-.. code-block:: repy
-
-    include 'decorators'
-
-    @decorators.logging
-    def myfunction(*args, **kwargs) {
-        pass
-    }
+Use only synthetic or non-sensitive data. The wrapper prints raw values
+without redaction, structured log levels or retention controls.
+If the function raises, no success-return line is printed. Do not enable
+on request bodies, API keys, credentials or personal data.

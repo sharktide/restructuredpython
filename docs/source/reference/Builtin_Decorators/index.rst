@@ -1,42 +1,35 @@
-Builtin Decorators
+Bundled decorators
 ==================
 
-This list is a complete list of decorators builtin to the reStructuredPython compiler and how to use them.
-
-How to include a decorator/function
------------------------------------
-
-To include a decorator via the ``include`` keyword, simply add it to the top of your file where you would include ``cdata`` header files.
-
-For example, to include the timer decorator, you can import it and use it like this:
+These legacy helpers are explicit runtime opt-ins. They do not provide
+native compilation, production authentication or general typing.
+Use ordinary Python library alternatives when they better fit the task.
 
 .. code-block:: repy
 
-    include 'decorators.timer'
+   include 'decorators.timer'
 
-    @timer
-    def myfunction() {
-        time.sleep(1)
-    }
+   @timer
+   def task() {
+       return 42
+   }
 
-Or you could do this:
+A bundled aggregate header is also available:
 
 .. code-block:: repy
 
-    include 'decorators'
+   include 'decorators'
 
-    @decorators.timer
-    def myfunction() {
-        pass
-    }
+   @decorators.timer
+   def task() {
+       return 42
+   }
 
-Decorators
-----------
-
-See:
+Includes insert source in the same namespace. These wrappers generally
+target synchronous functions; do not assume async-aware behavior.
 
 .. toctree::
-   :maxdepth: 2
+   :maxdepth: 1
 
    access_control
    logging

@@ -1,0 +1,9 @@
+values = []
+<OPTIMIZE unroll=4>
+for item in range(10) {
+    if item == 3:
+        continue
+    values.append(item)
+}
+assert values == [i for i in range(10) if i != 3]
+print(values)
