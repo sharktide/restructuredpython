@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "restructuredpython"
-version = "2.7.0"
+version = "3.0.0"
 requires-python = ">= 3.11"
 description = "Python source compiler with optional language extensions, optimization tools and extensible compilation targets"
 authors = [{name = "Rihaan Meher", email = "meherrihaan@gmail.com"}]

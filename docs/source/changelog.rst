@@ -6,11 +6,12 @@ Changelog
 reStructuredPython 2
 --------------------
 
-2.7.0
+3.0.0
 ~~~~~
 
-This release consolidates the compiler, language and tooling improvements
-since 2.6.0.
+Version 3 introduces an extensible compiler architecture, native optimization
+paths and expanded language and tooling support. The default compilation target
+remains Python.
 
 **Compatibility**
 
