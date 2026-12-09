@@ -64,6 +64,7 @@ jobs:
           cd "${RUNNER_TEMP}"
           repy --version
           repycl --version
+          python -c "import restructuredpython as r; from restructuredpython.plugins import API_VERSION, parse_ast; assert API_VERSION == 1; from importlib.metadata import version; assert r.__version__ == version('restructuredpython'); assert parse_ast('x = 1').tree.body"
           python -c "import restructuredpython as r; from restructuredpython.api import libio; from restructuredpython.predefined.subinterpreter import optimize_function; from restructuredpython.parser import NATIVE_AVAILABLE; assert NATIVE_AVAILABLE; assert 'def timer' in r.parse(\"include 'decorators.timer'\")"
       - uses: actions/upload-artifact@v4
         with:

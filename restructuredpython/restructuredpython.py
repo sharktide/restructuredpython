@@ -37,7 +37,7 @@ from .source_map import SourceMapResult, SourceLocation
 try:
     __version__ = version("restructuredpython")
 except PackageNotFoundError:
-    __version__ = "2.6.0"
+    __version__ = "3.0.0"
 
 PREDEFINED_HEADERS_DIR = Path(__file__).resolve().parent / "predefined"
 _HEADER_SUFFIXES = {".repy", ".cdata", ".py"}
