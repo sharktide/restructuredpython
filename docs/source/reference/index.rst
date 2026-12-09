@@ -15,3 +15,4 @@ Language, command-line tools, project settings and public APIs.
    repyconfig.toml
    Exposed_APIs/index
    Builtin_Decorators/index
+   compiler_plugins

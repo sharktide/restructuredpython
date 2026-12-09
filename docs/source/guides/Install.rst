@@ -38,6 +38,35 @@ Install and verify:
 False means the compiler is using the reference backend; it does not
 mean the installation is broken.
 
+First program
+-------------
+
+Compile a source file:
+
+.. code-block:: shell
+
+   repy example.repy
+   python example.py
+
+Alternatively, compile and run without writing a Python file:
+
+.. code-block:: shell
+
+   repycl example.repy
+
+The source language supports ordinary Python and optional extensions.
+For example, save the following as ``example.repy``:
+
+.. code-block:: repy
+
+   def greet(name) {
+       return f"Hello, {name}"
+   }
+
+   "Ada" |> greet |> print
+
+See :doc:`../reference/compiler_plugins` for optional compilation targets.
+
 Optional AOT toolchain
 ----------------------
 

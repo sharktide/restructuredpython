@@ -1,7 +1,7 @@
 repy Command
 ============
 
-Compile a REPY source into ordinary Python.
+Compile a REPY source into ordinary Python, or explicitly select an installed compiler plugin target.
 
 .. code-block:: shell
 
@@ -20,7 +20,9 @@ Options:
 * ``--incremental / --no-incremental``: skip writes to byte-identical generated files (opt-in).
 * ``-j / --workers``: opt-in project compilation process count (1–16).
 * ``--cache-headers / --no-cache-headers``: reuse identical header bodies during a project build.
-* ``--check``: validate generated Python without writing files.
+* ``--check``: validate generated output without writing files.
+* ``--target NAME``: select an installed plugin compilation target.
+* ``--plugin NAME``: explicitly activate an installed compiler plugin; repeat for multiple plugins. Requires ``--target``. See :doc:`compiler_plugins`.
 * ``-q / --quiet``: suppress success output.
 * ``-m / --mode``: select a named project configuration.
 * ``-l / --launch``: run a script instead of generating a Python file.

@@ -5,10 +5,11 @@ runtime acceleration. Ordinary Python remains the default; optimization is
 never silently enabled.
 
 [![PyPI](https://img.shields.io/pypi/v/restructuredpython)](https://pypi.org/project/restructuredpython/)
+[![Python](https://img.shields.io/pypi/pyversions/restructuredpython)](https://pypi.org/project/restructuredpython/)
 [![Tests](https://github.com/sharktide/restructuredpython/actions/workflows/PR.yml/badge.svg)](https://github.com/sharktide/restructuredpython/actions/workflows/PR.yml)
 [![License](https://img.shields.io/github/license/sharktide/restructuredpython)](LICENSE)
 
-[Documentation](https://restructuredpython.readthedocs.io) · [VS Code](https://marketplace.visualstudio.com/items?itemName=RihaanMeher.restructuredpython) · [Examples](examples/modern)
+[Documentation](https://restructuredpython.readthedocs.io) · [Website](https://restructuredpython.rf.gd) · [VS Code](https://marketplace.visualstudio.com/items?itemName=RihaanMeher.restructuredpython) · [Examples](examples/modern)
 
 ## Quick start
 
@@ -60,6 +61,16 @@ expressions are optional. Syntax-only output normally runs without REPY.
 Measure representative workloads. Compiler throughput is not application
 latency. Native kernels preserve fallback for unsupported types/overflow;
 typed AOT may explicitly change semantics. Build and execute only trusted code.
+
+## Compiler plugins
+
+Install a trusted plugin that implements the versioned compiler SDK, then select it explicitly:
+
+```sh
+repy model.repy --plugin example --target example --check
+```
+
+The example target must be supplied by an installed plugin; it is not built into REPY. Ordinary Python compilation is unchanged. See the [compiler plugin reference](docs/source/reference/compiler_plugins.rst) for the API and trust boundaries.
 
 ## Documentation
 

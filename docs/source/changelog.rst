@@ -1,23 +1,46 @@
 Changelog
 =========
 
-Development (main)
-------------------
+3.0.0
+-----
 
-These are development changes, not a new published release.
+Version 3 introduces an extensible compiler architecture, native optimization
+paths and expanded language and tooling support. The default compilation target
+remains Python.
 
-* Python-first O0 passthrough, UTF-8 source, confined headers,
-  staged output publication and conservative source maps.
-* Pipeline placeholders, None-only operators, unless/until,
-  bounded const/constexpr, lazy logic, chained comparisons,
-  indexing, integer powers and shifts.
-* O1–O3 AST passes, explicit unrolling, guarded byte/integer counts,
-  integer/float reductions, dot products, map/filter, nested records
-  and fused reductions.
-* Direct C and optional Cython AOT, typed and batch builds,
-  structured concurrency, profiling and inspection.
-* Native lexical batching, formatted-string handling, sparse lowering,
-  bounded build caches, project workers and incremental output.
+**Compatibility**
+
+- Python 3.11 or later is required (previously 3.10 or later).
+  The supported native wheel targets are CPython 3.11–3.14; a source
+  installation can use the Python fallback when the C extension is unavailable.
+- Ordinary Python compilation remains the default. Optimizations, native
+  specialization, AOT compilation and plugin targets are opt-in. Consult the
+  relevant reference before enabling them.
+- Includes are confined to the configured project root. Output validation
+  rejects unsafe paths and symbolic links.
+
+**Language and compiler**
+
+- Unicode-aware native C scanner, reference Python frontend, improved
+  diagnostics and source maps.
+- Pipeline argument placeholders, convenience syntax, compile-time constants,
+  bounded loop unrolling and opt-in AST optimization.
+- Guarded native runtime kernels, typed/direct C paths, optional Cython AOT
+  compilation and Python fallback for unsupported specialization.
+- Project-level parallel compilation, header caching, incremental output and
+  compiler inspection/profiling tools.
+- Compiler plugin API v1: explicit target and plugin activation, restricted
+  syntax-only AST frontend, target-local type/intrinsic descriptors, validators,
+  AST passes and artifact validation. Installed plugins are trusted executable
+  build dependencies; the restricted frontend is not a sandbox.
+- Native and fallback regression tests, cross-platform packaging, sanitizer
+  checks and security analysis.
+
+See the :doc:`language reference <reference/index>`,
+:doc:`compiler plugin reference <reference/compiler_plugins>` and
+:doc:`performance guide <guides/performance>` for supported behavior and
+limitations. No general runtime speedup is guaranteed.
+
 
 Historical releases
 -------------------
