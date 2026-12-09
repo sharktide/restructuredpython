@@ -6,6 +6,46 @@ Changelog
 reStructuredPython 2
 --------------------
 
+2.7.0
+~~~~~
+
+This release consolidates the compiler, language and tooling improvements
+since 2.6.0.
+
+**Compatibility**
+
+- Python 3.11 or later is required (previously 3.10 or later).
+  The supported native wheel targets are CPython 3.11–3.14; a source
+  installation can use the Python fallback when the C extension is unavailable.
+- Ordinary Python compilation remains the default. Optimizations, native
+  specialization, AOT compilation and plugin targets are opt-in. Consult the
+  relevant reference before enabling them.
+- Includes are confined to the configured project root. Output validation
+  rejects unsafe paths and symbolic links.
+
+**Language and compiler**
+
+- Unicode-aware native C scanner, reference Python frontend, improved
+  diagnostics and source maps.
+- Pipeline argument placeholders, convenience syntax, compile-time constants,
+  bounded loop unrolling and opt-in AST optimization.
+- Guarded native runtime kernels, typed/direct C paths, optional Cython AOT
+  compilation and Python fallback for unsupported specialization.
+- Project-level parallel compilation, header caching, incremental output and
+  compiler inspection/profiling tools.
+- Compiler plugin API v1: explicit target and plugin activation, restricted
+  syntax-only AST frontend, target-local type/intrinsic descriptors, validators,
+  AST passes and artifact validation. Installed plugins are trusted executable
+  build dependencies; the restricted frontend is not a sandbox.
+- Native and fallback regression tests, cross-platform packaging, sanitizer
+  checks and security analysis.
+
+See the :doc:`language reference <reference/index>`,
+:doc:`compiler plugin reference <reference/compiler_plugins>` and
+:doc:`performance guide <guides/performance>` for supported behavior and
+limitations. No general runtime speedup is guaranteed.
+
+
 .. raw:: html
 
     <details>

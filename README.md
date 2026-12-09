@@ -1,6 +1,6 @@
 # reStructuredPython
 
-A lightweight Python source-to-source compiler with optional brace blocks, function pipelines, multiline comments, reusable headers, and a direct script launcher.
+A Python source-to-source compiler with optional syntax extensions, reusable headers, an opt-in optimizer, native specialization and extensible compilation targets.
 
 [![PyPI](https://img.shields.io/pypi/v/restructuredpython)](https://pypi.org/project/restructuredpython/)
 [![Python](https://img.shields.io/pypi/pyversions/restructuredpython)](https://pypi.org/project/restructuredpython/)
@@ -94,6 +94,16 @@ Explicit `<OPTIMIZE native=True>` functions can use guarded native C kernels for
 The C accelerator handles Unicode-aware lexical scanning, delimiter nesting and top-level pipeline detection. Python retains the reference implementation and high-level compiler orchestration. This speeds up transpilation, not the execution of generated Python programs.
 
 To force the reference backend, set `REPY_PURE_PYTHON=1` before importing the package. To measure both backends on identical generated source, install the native extension and run `python benchmarks/compiler.py --blocks 5000`. The benchmark reports both scanner-only and end-to-end transpilation throughput.
+
+## Compiler plugins
+
+Install a trusted plugin that implements the versioned compiler SDK, then select it explicitly:
+
+```sh
+repy model.repy --plugin example --target example --check
+```
+
+The example target must be supplied by an installed plugin; it is not built into REPY. Ordinary Python compilation is unchanged. See the [compiler plugin reference](docs/source/reference/compiler_plugins.rst) for the API and trust boundaries.
 
 ## Production adoption
 
