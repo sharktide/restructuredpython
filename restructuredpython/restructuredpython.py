@@ -594,7 +594,25 @@ def main(argv=None):
     parser.add_argument("-q", "--quiet", action="store_true", help="Suppress success output")
     parser.add_argument("-m", "--mode", help="Named project compile configuration")
     parser.add_argument("-l", "--launch", action="store_true", help="Run instead of compiling")
+    parser.add_argument("--target", help="Explicit compiler plugin target (default: Python)")
+    parser.add_argument("--plugin", action="append", default=[], help="Explicitly activate an installed compiler plugin")
     args = parser.parse_args(argv)
+    if args.target or args.plugin:
+        if not args.target or not args.plugin:
+            parser.error("--target and --plugin must be supplied together")
+        if (args.launch or args.mode or args.workers is not None or args.cache_headers is not None
+                or args.incremental is not None or args.optimization is not None or args.max_unroll is not None
+                or Path(args.filename).suffix.lower() != ".repy"):
+            parser.error("Plugin targets support single-file builds only; Python-specific options are unavailable")
+        try:
+            from .plugins import compile_file as compile_plugin_file
+            output = compile_plugin_file(args.filename, target=args.target, plugins=args.plugin,
+                                         output=args.output, check=args.check)
+            if not args.quiet:
+                print(f"{'Checked' if args.check else 'Compiled'}: {output}")
+            return 0
+        except (OSError, SyntaxError, ValueError, RuntimeError) as error:
+            return _report_error(error)
     if args.launch:
         if args.output or args.check or args.mode or args.incremental is not None or args.workers is not None or args.cache_headers is not None:
             parser.error("--launch cannot be combined with --output, --check, --mode, --incremental, --workers or --cache-headers")
