@@ -1,41 +1,60 @@
 reStructuredPython
 ==================
 
-A Python-first source compiler with optional syntax extensions and runtime
-acceleration. Ordinary Python remains the default: no static typing, native
-execution, caching or parallelism is imposed on existing programs.
+reStructuredPython (REPY) is a source-to-source compiler for Python 3.11
+and later. It supports ordinary Python, optional language extensions,
+and explicitly enabled compiler and runtime optimizations.
 
-.. note::
-
-   This is the development documentation. Some features are not yet available
-   in the published PyPI package. Check the installed version before deployment.
+Installation
+------------
 
 .. code-block:: shell
 
    python -m pip install restructuredpython
-   repy --version
+
+See :doc:`guides/Install` for development builds and optional native
+dependencies.
+
+Example
+-------
+
+Save the following as hello.repy:
 
 .. code-block:: repy
 
    def greet(name) {
        return f"Hello, {name}!"
    }
-   name = input("Your name: ")
-   name |> str.strip |> greet |> print
 
-Save as hello.repy. Run repy hello.repy to generate Python or repycl hello.repy
-to run directly. Syntax-only programs need no REPY runtime dependency;
-explicit runtime optimization features may require the package.
+   "  Python  " |> str.strip |> greet |> print
+
+.. code-block:: shell
+
+   repy hello.repy
+   python hello.py
+
+Alternatively, run the source directly with repycl hello.repy.
+Use repy hello.repy --check to validate without generating a file.
+
+About this reference
+--------------------
+
+Existing valid Python is preserved by default. Language extensions and
+runtime optimizations are opt-in. See :doc:`reference/compatibility`
+for the exact contract and :doc:`guides/performance` for optimization
+options and limitations.
+
+This documentation tracks the development branch. Some features may not
+yet be available in the published package.
 
 .. toctree::
-   :maxdepth: 2
-   :caption: Learn
+   :maxdepth: 1
+   :caption: Getting started
 
-   guides/Getting_Started
    guides/Install
-   reference/Syntax_Guide
-   guides/performance
-   guides/production
+   guides/Getting_Started
+   guides/editor
+   tutorials/Example_Programs
 
 .. toctree::
    :maxdepth: 2
@@ -43,7 +62,15 @@ explicit runtime optimization features may require the package.
 
    reference/index
    error_index/index
-   tutorials/Example_Programs
+   guides/troubleshooting
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Performance and deployment
+
+   guides/performance
+   guides/production
+   guides/security
 
 .. toctree::
    :maxdepth: 1

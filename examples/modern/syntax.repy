@@ -1,0 +1,36 @@
+/* REPY syntax is optional. */
+include 'shared.cdata'
+
+constexpr capacity(workers, batch) = workers * batch
+constexpr valid(n) = 0 < n <= 1024
+constexpr pick(x, fallback) = x or fallback
+const LIMIT = capacity(8, 128)
+const MASK = (1 << 8) - 1
+const BUFFER = 2 ** 16
+const NAME = ("small", "large")[-1]
+const BYTE = b"ABC"[0]
+const READY = valid(LIMIT)
+const DEFAULT = pick(0, 30)
+const LAZY = False and (1 // 0)
+
+message = "  hello old  " |> str.strip |> str.replace(?, "old", "REPY") |> str.upper
+timeout = None
+timeout ??= DEFAULT
+zero = 0
+assert (zero ?? 9) == 0
+assert (timeout ?? 99) == 30
+assert decorate(message) == "[HELLO REPY]"
+
+attempts = 0
+until attempts >= 3 {
+    attempts += 1
+}
+else {
+    assert attempts == 3
+}
+unless READY {
+    raise AssertionError("invalid capacity")
+}
+
+assert (LIMIT, MASK, BUFFER, NAME, BYTE, LAZY) == (1024, 255, 65536, "large", 65, False)
+print(message, LIMIT, timeout)

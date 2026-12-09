@@ -60,3 +60,36 @@ const LAZY = False and (1 // 0)
 * These additions are selected only through explicit const/constexpr syntax.
   Ordinary Python is untouched. Compile-time checks are not applied to
   ordinary runtime calls to the emitted Python function.
+
+
+## Resource limits and errors
+
+| Limit | Value |
+| --- | --- |
+| Expression text | 4,096 characters |
+| Parsed expression nodes | 512 |
+| Evaluation steps | 512 |
+| Evaluation nesting depth | 32 |
+| Exact integer width | 256 bits |
+| Tuple literal items | 128 |
+| Parameters per constexpr function | 16 |
+| Declarations per source unit | 256 |
+| Expanded literal rendering | 4,096-character budget |
+
+The compiler checks expanded representations before serializing them, so
+reused tuples cannot bypass the output budget. Excessive arithmetic, invalid
+indices, division by zero, unsupported values and duplicate declarations fail
+compilation rather than evaluating arbitrary application code. These limits
+are implementation bounds, not configurable performance knobs.
+
+## Build-time versus runtime values
+
+    constexpr twice(x) = x * 2
+    const BASE = 5
+    BASE = 10
+    const NEXT = twice(BASE)
+
+The emitted BASE binding is 10 at runtime, but NEXT is 10 because
+the compile-time BASE snapshot remains 5. Use normal Python assignments
+and calls for dynamic data. Calls to the emitted twice function at
+runtime use ordinary Python behavior, not the bounded evaluator.

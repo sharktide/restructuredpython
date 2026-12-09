@@ -1,0 +1,2 @@
+include 'shared.cdata'
+assert LIMIT == 256

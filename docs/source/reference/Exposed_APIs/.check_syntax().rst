@@ -1,30 +1,18 @@
-.check_syntax()
-===============
-
-This function simply checks for reStructuredPython syntax errors.
-
-.. warning::
-    
-    This will not check python syntax. You will not get errors about undeclared functions/variables etc.
-
-How to use: 
+check_syntax()
+==============
 
 .. code-block:: python
 
-    import restructuredpython as repy
+   import restructuredpython as repy
+   repy.check_syntax(["if True {", "    pass", "}"])
 
-    code = '''
-    #hello.repy
-    name = "sharktide"
-    def say_hello(name) {
-        print("reStructuredPython is Awesome!")
-        return name
-    }
-    def say_bye(name) {
-    print(f'Bye {name}')
-    }
-    name |> say_hello |> say_bye
-    '''
-    repy.check_syntax(code)
+Signature: ``check_syntax(input_lines, mode="classic", *, line_offset=0)``.
 
-This will not throw any errors. In the event a specific reStructuredPython syntax *is* incorrect, a SyntaxError will be thrown
+This low-level helper checks a small set of REPY-specific diagnostic
+patterns. Pass an iterable of lines, not a source string. The compiler
+normally uses lexically masked source; direct calls are not a complete
+parser, tokenizer or Python validator.
+
+For full validation use compile_file(path, check=True), compile_project
+with check=True, or CPython compile() on in-memory generated text.
+See :doc:`../../error_index/index`.

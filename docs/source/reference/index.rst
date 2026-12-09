@@ -1,15 +1,18 @@
 Reference
 =========
 
-The reference section provides detailed information about the built-in functions, syntax, repyconfig.toml, and exposed python APIs of reStructuredPython.
+Language, command-line tools, project settings and public APIs.
 
 .. toctree::
    :maxdepth: 2
 
-   repycl
+   compatibility
+   Syntax_Guide
+   Features/index
+   cli
    repy
-   Builtin_Decorators/index
+   repycl
    repyconfig.toml
    Exposed_APIs/index
-   Features/index
+   Builtin_Decorators/index
    compiler_plugins

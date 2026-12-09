@@ -1,30 +1,23 @@
 decorators.access_control
 =========================
 
-Allows only certain user roles to use a function
-
-Example:
+A legacy predicate on the wrapper's caller-provided first role argument.
 
 .. code-block:: repy
 
-    include 'decorators.access_control'
+   include 'decorators.access_control'
 
-    @access_control(allowed_roles=['admin', 'moderator'])
-    def delete_user_account(user_role, username) {
-        print(f"User '{username}' has been deleted by '{user_role}'.")
+   @access_control(allowed_roles=["reader"])
+   def sample(value) {
+       return value
+   }
 
-    # Simulated role-based access
-    delete_user_account('admin', 'john_doe')  # This works.
-    delete_user_account('guest', 'john_doe')  # This raises an exception.
+   assert sample("reader", 42) == 42
 
-.. code-block:: repy
+The wrapper checks membership and raises PermissionError("Access Denied")
+when the role is not allowed. It consumes the role argument and forwards
+only the remaining positional and keyword arguments to the wrapped
+function. It does not authenticate a caller, verify a token, enforce
+tenant isolation or integrate with an identity provider.
 
-    include 'decorators'
-
-    @decorators.access_control(allowed_roles=['admin', 'moderator'])
-    def delete_user_account(user_role, username) {
-        print(f"User '{username}' has been deleted by '{user_role}'.")
-
-    # Simulated role-based access
-    delete_user_account('admin', 'john_doe')  # This works.
-    delete_user_account('guest', 'john_doe')  # This raises an exception.
+Do not use this example as an application authorization boundary.

@@ -1,9 +1,9 @@
-REPY-0006: Runtime dependency
-=============================
+REPY-0006: Optimization warning
+===============================
 
-An explicit directive may generate imports from the REPY runtime. Install
-the same tested version of reStructuredPython on the target environment
-when using runtime optimization features. Pure syntax lowering does not
-normally require this dependency.
+The classic-mode diagnostic warns that an OPTIMIZE directive may require
+the REPY runtime. This is a warning, not a syntax error. Native wrappers
+and legacy runtime wrappers require the package. Pure unroll expansion
+can emit ordinary Python even though the generic warning is raised.
 
 See :doc:`../reference/Features/OPTIMIZE` and :doc:`../reference/repycl`.

@@ -1,13 +1,35 @@
 # Native runtime specialization (experimental)
 
 `<OPTIMIZE native=True>` on a module-level synchronous function selects a
-compiler-recognized native kernel. Currently supported:
+compiler-recognized native kernel. The function must use a supported
+body shape and simple positional parameters, without defaults, keyword-only
+parameters, varargs or additional decorators. Type annotations do not
+select the kernel and do not coerce runtime values.
 
-* A zero-initialized accumulator adding each integer in an iterable.
-* A zero-initialized accumulator adding `record["literal"]` integer fields or `len(record["literal"])` string field lengths.
-* A zero-initialized accumulator adding `len(item)` for each string.
-* A loop returning true on the first substring match, otherwise false
-  (arguments in order: text, needles).
+## Kernel catalog
+
+The table summarizes recognized shapes, not arbitrary Python expressions.
+The sections below document each shape and its additional limits.
+
+| Operation | Representative loop body | Native inputs |
+| --- | --- | --- |
+| Integer sum | `total += item` | Exact integer list/tuple, bytes, eligible immutable integer view |
+| Float sum | `total += item` with initial `0.0` | Exact finite floats or eligible immutable float view |
+| String lengths | `total += len(item)` | Exact Unicode strings in list/tuple |
+| Integer record sum | `total += item['tokens']` | Exact dictionaries with exact string keys and integer values |
+| Record string lengths | `total += len(item['message']['content'])` | Exact dictionaries, supported nested path and Unicode value |
+| Fused record sums | Two independent literal-field sums | Exact dictionaries; returned pair of totals |
+| Arithmetic reduction | `total += x*x + 3*x - 7` | Exact integer list/tuple, bounded IR |
+| Conditional reduction | `if x > 0: total += x // 3` | Exact integer list/tuple, bounded IR |
+| Mapping | `out.append(x*x + 3*x - 7)` | Exact integer list/tuple, integer-valued IR |
+| Filtering | `if x % 3 == 0: out.append(x)` | Exact integer list/tuple, bounded IR |
+| Equality count | `if item == target: total += 1` | Immutable bytes or exact integer list/tuple |
+| Dot product | `for x, y in zip(left, right): total += x*y` | Exact integer sequences or eligible paired immutable int32 views |
+| Substring membership | `if needle in text: return True` | Exact Unicode text and exact string list/tuple |
+
+See the [complete runnable example](../tutorials/Example_Programs.rst)
+for representative functions. Use ordinary Python for unsupported shapes
+or select an explicit [AOT backend](aot.md).
 
 Example:
 
@@ -31,7 +53,10 @@ compilation rather than silently promising a speedup.
 Exact built-in lists/tuples, strings and integers are optimized. Subclasses,
 iterators, overflow, keyword arguments, tracing/profiling and overridden len
 use the original Python function. Arithmetic never wraps or coerces integers.
-The C kernels hold the GIL and use no user callbacks. Fast-path work is bounded to 32,768 items and an estimated 8 Mi code-point search budget; larger workloads fall back to interruptible Python. Active Python monitoring also falls back. REPY_PURE_PYTHON=1 or a
+Mutable-object kernels hold the GIL and use no user callbacks. Immutable
+byte scans have a separate bounded GIL-release path. General sequence
+fast paths are limited to 32,768 items; record, byte and substring kernels
+have their own limits below. Larger workloads fall back to Python. Active Python monitoring also falls back. REPY_PURE_PYTHON=1 or a
 missing extension uses the original function. Opt-in wrappers change function
 introspection and do not promise identical tracing/timing. Do not use this
 as a substitute for authorization or billing correctness tests.
@@ -62,7 +87,10 @@ A single `if` guarding an integer accumulation, or an integer conditional expres
 
 ## Immutable byte kernels
 
-An existing `total += item` reduction also accepts exact `bytes`. A two-argument function with a zero-initialized counter, `for item in data`, `if item == target: total += 1`, and `return total` can use the byte-count kernel. The fast path accepts exact immutable bytes and exact integer targets, with up to 64 MiB per scan; out-of-range integer targets return zero. Mutable bytearrays, memoryviews, custom iterators and subclasses use the original Python implementation. For chunks of at least 64 KiB the native loop releases the GIL, because immutable bytes cannot be modified while a strong reference is held; signals are checked between chunks of at most 256 KiB. This enables concurrent native work on independent buffers and allows the C compiler to vectorize the simple loops where supported. No SIMD instruction-set guarantee is made. Use a normal built-in bytes operation when it already expresses the task.
+An existing `total += item` reduction also accepts exact `bytes`. A two-argument function with a zero-initialized counter, `for item in data`, `if item == target: total += 1`, and `return total` can use the byte-count kernel. The fast path accepts exact immutable bytes and exact integer targets, with up to 64 MiB per scan; out-of-range integer targets return zero. For the byte-count path, mutable bytearrays, memoryviews, custom iterators
+and subclasses use the original Python implementation. See the separate
+integer equality count and immutable numeric-view sum sections for other
+supported containers. For chunks of at least 64 KiB the native loop releases the GIL, because immutable bytes cannot be modified while a strong reference is held; signals are checked between chunks of at most 256 KiB. This enables concurrent native work on independent buffers and allows the C compiler to vectorize the simple loops where supported. No SIMD instruction-set guarantee is made. Use a normal built-in bytes operation when it already expresses the task.
 
 ## Native integer mapping and filtering
 

@@ -1,0 +1,14 @@
+import asyncio
+from restructuredpython.concurrency import bounded_map
+
+async def fetch_one(value):
+    await asyncio.sleep(0.001)
+    return value * 2
+
+async def main():
+    results = await bounded_map(fetch_one, [1, 2, 3, 4], limit=2)
+    assert results == [2, 4, 6, 8]
+    print(results)
+
+if __name__ == "__main__":
+    asyncio.run(main())

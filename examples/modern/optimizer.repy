@@ -1,0 +1,11 @@
+def known_values():
+    units = 25
+    rate = 4
+    total = units * rate
+    return total + 1
+
+def allowed(value):
+    return value in [200, 201, 204]
+
+assert known_values() == 101
+assert allowed(200)

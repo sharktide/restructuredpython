@@ -1,0 +1,3 @@
+include 'shared.cdata'
+value = LIMIT |> str
+assert value == '256'

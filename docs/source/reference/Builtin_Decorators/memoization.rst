@@ -1,30 +1,23 @@
 decorators.memoization
 ======================
 
-If a function is called repeatedly with the same arguments, this decorator will not run the funciton and check in its cache if the result already exists and return that.
-
-Main use: Preformance
-
-How to include:
+Caches return values for equal tuples of hashable positional arguments.
 
 .. code-block:: repy
 
-    include 'decorators.memoization'
+   include 'decorators.memoization'
 
-    @logging
-    def myfunction(*args, **kwargs) {
-        result = "something"
-        return result
-    }
+   @memoization
+   def square(value) {
+       return value * value
+   }
 
-Or you could do this:
+   assert square(4) == 16
 
-.. code-block:: repy
-
-    include 'decorators'
-
-    @decorators.logging
-    def myfunction(*args, **kwargs) {
-        result = "something"
-        return result
-    }
+The aggregate spelling is decorators.memoization after including
+decorators. This legacy cache is per decorated function, unbounded,
+supports positional arguments only, retains result objects and
+provides no eviction, expiry, tenant partitioning or concurrency
+guarantee. Unhashable inputs fail. Do not use with side effects,
+mutable results, secrets or authorization decisions. Consider
+functools.lru_cache for bounded general Python caching.

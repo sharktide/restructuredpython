@@ -1,0 +1,10 @@
+import cython
+
+def sum_squares(n: cython.int) -> cython.longlong {
+    i: cython.int = 0
+    total: cython.longlong = 0
+    for i in range(n) {
+        total += i * i
+    }
+    return total
+}

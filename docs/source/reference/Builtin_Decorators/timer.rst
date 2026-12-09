@@ -1,34 +1,22 @@
 decorators.timer
 ================
 
-Times the execution of the decorated function and prints the output.
-
-Main use: debugging.
-
-Output format:
-
-.. code-block:: python
-
-    print(f"{func.__name__} took {end_time - start_time:.2f} seconds.")
-
-How to include:
+Measures a synchronous function using time.time() and prints elapsed
+wall-clock time on successful return.
 
 .. code-block:: repy
 
-    include 'decorators.timer'
+   include 'decorators.timer'
 
-    @timer
-    def myfunction() {
-        time.sleep(1)
-    }
+   @timer
+   def task() {
+       return 42
+   }
 
-Or you could do this:
+   assert task() == 42
 
-.. code-block:: repy
-
-    include 'decorators'
-
-    @decorators.timer
-    def myfunction() {
-        pass
-    }
+The result is returned unchanged. This legacy helper prints two decimal
+places, is not monotonic and does not print a completion timing if the
+call raises. It does not await coroutine results. For reliable
+benchmarks use time.perf_counter or timeit and the
+:doc:`../../guides/performance` workflow.

@@ -1,0 +1,10 @@
+[config]
+compile = "all"
+optimization = 0
+workers = 2
+incremental = true
+cache_headers = true
+exclude = ["tests/*"]
+
+[modes.optimized]
+optimization = 3

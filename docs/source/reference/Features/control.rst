@@ -1,38 +1,29 @@
-Control Loop Syntax
-===================
+Brace blocks
+============
 
-Control loops and class/function definitions/with statements etc. **MAY** use curly brackets instead of ":" like in regular Python. However, using regular python will **NOT** throw an error.
+Optional braces replace the terminal colon on a supported compound
+header. Indentation remains mandatory and each closing brace occupies
+its own line (trailing comments are permitted).
 
 .. code-block:: repy
 
-    x = int(input('gimme a num'))
-    if x == 2 {
-        print("x is 2!")
-        if (input("say 'yes'") == 'yes') {
-            print('Hi')
-        }
-    } 
-    elif x < 2 {
-        print("x is less than 2!")
-    } 
-    else {
-        print("x is greater than 2!")
-    }
+   def describe(value) {
+       if value < 0 {
+           return "negative"
+       }
+       elif value == 0 {
+           return "zero"
+       }
+       else {
+           return "positive"
+       }
+   }
 
-    for i in range(10) {
-        print(i)
-    }
+Ordinary colon suites may be mixed with brace suites. Supported forms
+include functions, classes, if/elif/else, for/while, try/except/finally,
+with, async def/for/with and match/case. Optional unless/until are
+described in :doc:`convenience-syntax`.
 
-    def my_function(param) {
-        return param
-    }
-
-However, make sure not to do something like this:
-
-.. code-block:: python
-
-    if (condition) {
-        pass
-    } elif (somethingelse) {    # <--- } else or } elif or } def or } case etc. not allowed and will throw an error!
-        pass
-    }
+Dictionary and set literals retain Python syntax. Do not put a closing
+brace and else/elif on the same line. Use elif, not else if.
+Use ordinary Python for headers outside the supported brace grammar.

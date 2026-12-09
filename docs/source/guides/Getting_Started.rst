@@ -1,103 +1,84 @@
 Getting started
 ===============
 
-Welcome to reStructuredPython! 🎉  
-This guide will walk you through installing the compiler, writing your first `.repy` program, and compiling or running it.
+Read :doc:`Install` first. REPY retains Python libraries, types and control
+flow while adding optional syntax.
 
-What is reStructuredPython?
----------------------------
+Your first program
+------------------
 
-reStructuredPython (aka **rePython**) is a superset of Python designed to:
-
-- Use modern syntax inspired by JavaScript, C#, C/C++ and many other languages
-- Compile back to 100% standard Python
-- Support modular language features (like `|>` pipelines, braced blocks, multiline comments, and optional optimizations)
-
-It's designed to look modern, feel powerful, and remain compatible with the Python ecosystem.
-
-
-Installation
-------------
-
-Install the latest version using pip:
-
-.. code-block:: shell
-
-   pip install --upgrade restructuredpython
-
-Make sure ``repy`` and ``repycl`` are now available in your terminal:
-
-.. code-block:: shell
-
-   repy -h
-   repycl -h
-
-
-Writing Your First Program
---------------------------
-
-Create a file named `hello.repy`:
+Save as hello.repy:
 
 .. code-block:: repy
 
-    /* This is a multiline
-    comment */
+   def greet(name) {
+       return f"Hello, {name}!"
+   }
 
-    #hello.repy
-    name = "sharktide"
-    def say_hello(name) {
-        print("reStructuredPython is Awesome!")
-        return name
-    }
-    def say_bye(name) {
-        print(f'Bye {name}')
-    }
-    name |> say_hello |> say_bye
+   result = "  Python  " |> str.strip |> greet
+   print(result)
 
-
-Transpile or Run
-----------------
-
-To compile `.repy` into `.py`:
+Compile and execute:
 
 .. code-block:: shell
 
    repy hello.repy
+   python hello.py
 
-This will generate `hello.py`.
-
-To compile **and run** the program:
+Or run without publishing a generated file:
 
 .. code-block:: shell
 
    repycl hello.repy
 
-The `repycl` command handles compilation and runtime execution, especially for features like `optimize_loop` and `strict_types`.
+Both print Hello, Python! Generated Python uses normal functions and
+nested calls.
 
+Validate without writing
+------------------------
 
-.. Optional: Enable/Disable Features
-.. ---------------------------------
+.. code-block:: shell
 
-.. reStructuredPython is **modular** — you can enable or disable language features using a `repyconfig.toml`.
+   repy hello.repy --check
 
-.. Example:
+This validates the generated Python, not whether a runtime function will
+exist or its inputs are correct. It does not run the program.
+Use repy hello.repy -o output.py to choose a different output.
 
-.. .. code-block:: toml
+Mixed Python and REPY
+---------------------
 
-.. ..    [features]
-..    control_blocks = true
-..    pipelines = false
-..    optimizations = true
+.. code-block:: repy
 
-.. See :doc:`Feature Toggles <Feature_Toggles>` for more details.
+   def describe(value):
+       if value < 0 {
+           return "negative"
+       }
+       elif value == 0:
+           return "zero"
+       else {
+           return "positive"
+       }
 
-.. ---
+   assert describe(2) == "positive"
 
-Next Steps
-----------
+Indentation remains mandatory. Closing braces go on separate lines;
+use elif rather than else if.
 
-- 📚 Explore the :doc:`Syntax Guide <../reference/Syntax_Guide>` for full syntax support
-- ⚙️ Learn more about :doc:`repy <../reference/repy>` and :doc:`repycl <../reference/repycl>`
-- 🚀 Check out some of the :doc:`features <../reference/Features/index>`
+Explicit defaults and constants
+-------------------------------
 
-Happy coding!
+.. code-block:: repy
+
+   constexpr capacity(workers, batch) = workers * batch
+   const LIMIT = capacity(4, 32)
+   timeout = None
+   timeout ??= 30
+   print(LIMIT, timeout)
+
+The constant is calculated at build time. None-only assignment is lazy
+and preserves other falsey values.
+
+Next: :doc:`../reference/Syntax_Guide`,
+:doc:`../tutorials/Example_Programs`, :doc:`../reference/repyconfig.toml`
+and :doc:`performance`.

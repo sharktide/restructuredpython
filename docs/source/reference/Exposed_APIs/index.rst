@@ -1,17 +1,23 @@
-Exposed APIs
-============
+Python API
+==========
 
-This subsection includes details about exposed APIs of this package.
+Import with import restructuredpython as repy. Compilation APIs do not
+execute application source; execution APIs do. Use trusted input.
 
-To start off, use
 .. code-block:: python
 
-    import restructuredpython as repy
-
-Public APIs include parse, compile_file, compile_project, run_file, check_syntax, and optimize_python. Compilation does not execute source. run_file executes trusted code in the current interpreter.
+   import restructuredpython as repy
+   generated = repy.parse('result = " hello " |> str.strip')
+   compile(generated, "<generated>", "exec")
 
 .. toctree::
-   :maxdepth: 2
+   :maxdepth: 1
 
    .parse()
    .check_syntax()
+   compilation
+   analysis
+   runtime
+
+Internal native entry points and private helpers are not stable
+application interfaces.

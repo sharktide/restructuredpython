@@ -1,80 +1,71 @@
 Syntax guide
 ============
 
-REPY accepts normal Python. All syntax below is optional.
+All extensions are optional; ordinary Python remains the default.
 
-Brace blocks
-------------
+.. list-table::
+   :header-rows: 1
+   :widths: 30 38 32
 
-.. code-block:: repy
+   * - Syntax
+     - Equivalent or purpose
+     - Reference
+   * - ``if ready { ... }``
+     - Indented Python compound suite
+     - :doc:`Features/control`
+   * - ``value |> fn``
+     - fn(value)
+     - :doc:`Features/chaining`
+   * - ``value |> f(?, 2)``
+     - f(value, 2)
+     - :doc:`Features/expressions`
+   * - ``(x ?? 5)``
+     - x if x is not None else 5
+     - :doc:`Features/expressions`
+   * - ``x ??= 5``
+     - if x is None: x = 5
+     - :doc:`Features/convenience-syntax`
+   * - ``unless ready:``
+     - if not (ready):
+     - :doc:`Features/convenience-syntax`
+   * - ``until ready:``
+     - while not (ready):
+     - :doc:`Features/convenience-syntax`
+   * - ``const LIMIT = 2 ** 8``
+     - Build-time immutable value, ordinary binding
+     - :doc:`Features/constexpr`
+   * - ``constexpr f(x) = x * 2``
+     - Bounded expression function, also emitted at runtime
+     - :doc:`Features/constexpr`
+   * - ``include 'shared.cdata'``
+     - Root-confined textual header
+     - :doc:`Features/headers`
+   * - ``/* comment */``
+     - Standalone comment
+     - :doc:`Features/comments`
+   * - ``<OPTIMIZE native=True>``
+     - Explicit guarded runtime kernel
+     - :doc:`Features/OPTIMIZE`
 
-   if ready {
-       process()
-   }
-   else {
-       wait()
-   }
-
-Braces replace the terminal colon and mark the end of an indented suite.
-Python indentation remains mandatory. Closing braces occupy their own lines.
-
-Pipelines
----------
-
-.. code-block:: repy
-
-   result = "  hello " |> str.strip |> str.upper
-
-This lowers to str.upper(str.strip("  hello ")). Bare stages are callables;
-normal Python call evaluation order applies.
-
-Headers and comments
---------------------
-
-.. code-block:: repy
-
-   include 'shared.cdata'
-   /* A standalone multiline comment.
-      Its contents are not executable. */
-   result = shared_function()
-
-Includes are module-level, deduplicated, root-confined and UTF-8.
-
-Conditional conveniences
-------------------------
-
-.. code-block:: repy
-
-   unless ready {
-       wait()
-   }
-   until ready {
-       wait()
-   }
-   timeout = None
-   timeout ??= 30
-
-An until loop lowers to ``while not (condition)``. None-only assignment preserves falsey values and evaluates the right side
-lazily. Its left side must be an existing simple name.
-
-See the language feature reference and performance guide for details.
-
-Expression conveniences
------------------------
-
-.. code-block:: repy
-
-   timeout = (configured_timeout ?? 30)
-   text |> str.replace(?, "old", "new")
-
-See :doc:`Features/expressions` for evaluation order and supported contexts.
-
-Compile-time declarations
--------------------------
+Example
+-------
 
 .. code-block:: repy
 
    constexpr capacity(workers, batch) = workers * batch
-   const MAX_ITEMS = capacity(8, 128)
+   const LIMIT = capacity(4, 32)
+   value = None
+   value ??= LIMIT
+   until value <= 0 {
+       value -= 32
+   }
+   assert value == 0
+   print("  done  " |> str.strip |> str.upper)
 
-See :doc:`Features/constexpr` for the bounded expression grammar and build-time snapshot semantics.
+Indentation remains mandatory. Closing braces go on separate lines.
+None coalescing is single-line, parenthesized and uses a simple name
+on the left. Compile-time declarations are single-line and module-level.
+Pipelines retain normal nested-call evaluation order. Native
+acceleration is not inferred from annotations.
+
+See :doc:`compatibility` and :doc:`../guides/performance`.
