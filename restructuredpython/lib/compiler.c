@@ -563,6 +563,51 @@ static PyObject *native_sum_ints(PyObject *self, PyObject *value) {
     return PyLong_FromLongLong(total);
 }
 
+/* Strict seeded extrema retain the identity of the initial object or first
+ * winning element. Exact integer conversion invokes no Python callbacks. */
+static PyObject *native_integer_extremum(PyObject *args, int maximum) {
+    PyObject *values, *initial;
+    if (!PyArg_ParseTuple(args, "OO:integer_extremum", &values, &initial)) return NULL;
+    if (PyErr_CheckSignals() < 0) return NULL;
+    Py_ssize_t n = sequence_size(values);
+    if (n < 0 || n > MAX_KERNEL_ITEMS || !PyLong_CheckExact(initial))
+        Py_RETURN_NOTIMPLEMENTED;
+    int overflow = 0;
+    long long best_number = PyLong_AsLongLongAndOverflow(initial, &overflow);
+    if (PyErr_Occurred()) return NULL;
+    if (overflow) Py_RETURN_NOTIMPLEMENTED;
+    PyObject *best = initial;
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        PyObject *item = sequence_item(values, i);
+        if (!PyLong_CheckExact(item)) Py_RETURN_NOTIMPLEMENTED;
+        long long number = PyLong_AsLongLongAndOverflow(item, &overflow);
+        if (PyErr_Occurred()) return NULL;
+        if (overflow) Py_RETURN_NOTIMPLEMENTED;
+        if (maximum ? number > best_number : number < best_number) {
+            best_number = number;
+            best = item;
+        }
+    }
+    /* A pending signal handler can modify the list. Own the selected object
+     * before invoking the handler and never borrow from the list afterwards. */
+    Py_INCREF(best);
+    if (PyErr_CheckSignals() < 0) {
+        Py_DECREF(best);
+        return NULL;
+    }
+    return best;
+}
+
+static PyObject *native_max_ints(PyObject *self, PyObject *args) {
+    (void)self;
+    return native_integer_extremum(args, 1);
+}
+
+static PyObject *native_min_ints(PyObject *self, PyObject *args) {
+    (void)self;
+    return native_integer_extremum(args, 0);
+}
+
 static PyObject *native_contains_any(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *text, *needles;
@@ -1475,6 +1520,8 @@ static PyMethodDef methods[] = {
     {"count_byte", native_count_byte, METH_VARARGS, "Count exact integers in bytes, lists or tuples."},
     {"sum_ints", native_sum_ints, METH_O, "Guarded signed integer reduction."},
     {"contains_any", native_contains_any, METH_VARARGS, "Ordered Unicode substring search."},
+    {"max_ints", native_max_ints, METH_VARARGS, "Guarded strict seeded integer maximum."},
+    {"min_ints", native_min_ints, METH_VARARGS, "Guarded strict seeded integer minimum."},
     {"lex_line", native_lex_line, METH_VARARGS, "Mask strings and comments with code-point offsets."},
     {"depth_after", native_depth_after, METH_VARARGS, "Scan delimiter nesting."},
     {"pipeline_positions", native_pipeline_positions, METH_O, "Find top-level pipeline and assignment offsets."},
