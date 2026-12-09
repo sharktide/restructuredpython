@@ -785,7 +785,7 @@ def parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL, _line
 
 
 def _parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL,
-                    _line_origins=None, known_python=False):
+                    _line_origins=None, known_python=False, restricted=False):
     """Convert REPY source to Python, preserving UTF-8 text and normal Python."""
     if not isinstance(code, str):
         raise TypeError("source code must be a string")
@@ -808,10 +808,13 @@ def _parse_repython(code, mode="classic", *, max_unroll=DEFAULT_MAX_UNROLL,
     has_unroll = False
     native_tag = None
     has_native = False
-    compile_time = CompileTimeContext() if ('const ' in code or 'constexpr ' in code or 'const\t' in code or 'constexpr\t' in code) else None
+    compile_time = CompileTimeContext() if not restricted and ('const ' in code or 'constexpr ' in code or 'const\t' in code or 'constexpr\t' in code) else None
     for number, (line, mask, comment, continued) in enumerate(_source_lines(code), 1):
         stripped = mask.strip()
         if not continued and depth == 0:
+            if restricted and (stripped.startswith("<OPTIMIZE") or
+                               re.match(r"^(const|constexpr|include)\s+", stripped)):
+                raise SyntaxError(f"Directive is not supported in restricted frontend at line {number}")
             # The diagnostic checker only recognizes these two prefixes.
             if stripped.startswith(("}", "<OPTIMIZE")):
                 check_syntax([mask], mode=mode, line_offset=number - 1)
