@@ -141,7 +141,8 @@ class Registry:
         for entry in selected:
             try:
                 plugin = entry.load()
-                if getattr(plugin, "api_version", None) != API_VERSION:
+                version = getattr(plugin, "api_version", None)
+                if type(version) is not int or version != API_VERSION:
                     raise PluginError(f"Incompatible plugin API: {entry.name}")
                 plugin.register(self)
             except PluginError:
@@ -177,6 +178,8 @@ def compile_file(filename, *, target: str, plugins: list[str], output=None,
     source = Path(filename)
     if source.suffix.lower() != ".repy":
         raise PluginError("Expected a .repy file")
+    if not source.is_file():
+        raise PluginError("Source must be a regular file")
     with source.open("rb") as stream:
         raw = stream.read(MAX_SOURCE_BYTES + 1)
     if len(raw) > MAX_SOURCE_BYTES:

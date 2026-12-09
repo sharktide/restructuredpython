@@ -77,3 +77,19 @@ class PluginTests(unittest.TestCase):
             artifact_validators=(lambda artifact, ctx: events.append("artifact"),)))
         self.assertEqual(compile_source("x = 1", target="other", registry=registry), "ok")
         self.assertEqual(events, ["validate", "pass", "validate", "emit", "artifact"])
+
+    def test_non_regular_source_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            source = Path(d) / "folder.repy"
+            source.mkdir()
+            with self.assertRaises(PluginError):
+                compile_file(source, target="example", plugins=["example"])
+
+    def test_incompatible_plugin_version(self):
+        class Wrong(Example):
+            api_version = True
+        entry = Entry()
+        with patch.object(entry, "load", return_value=Wrong), patch(
+                "restructuredpython.plugins.metadata.entry_points", return_value=[entry]):
+            with self.assertRaises(PluginError):
+                Registry().activate(["example"])
