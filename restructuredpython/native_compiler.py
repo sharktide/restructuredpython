@@ -266,6 +266,35 @@ def _recognize_dot_product(body, names):
     return _name(update.value.left, left) and _name(update.value.right, right)
 
 
+def _recognize_seeded_extremum(body, names):
+    if len(body) != 3 or len(names) != 2:
+        return None
+    init, loop, ret = body
+    if not (isinstance(init, ast.Assign) and len(init.targets) == 1
+            and isinstance(init.targets[0], ast.Name) and _name(init.value, names[1])
+            and isinstance(loop, ast.For) and isinstance(loop.target, ast.Name)
+            and _name(loop.iter, names[0]) and not loop.orelse and len(loop.body) == 1
+            and isinstance(ret, ast.Return)):
+        return None
+    best, item = init.targets[0].id, loop.target.id
+    if len({best, item, *names}) != 4 or not _name(ret.value, best):
+        return None
+    condition = loop.body[0]
+    if not (isinstance(condition, ast.If) and not condition.orelse and len(condition.body) == 1):
+        return None
+    test, update = condition.test, condition.body[0]
+    if not (isinstance(test, ast.Compare) and len(test.ops) == 1
+            and _name(test.left, item) and _name(test.comparators[0], best)
+            and isinstance(update, ast.Assign) and len(update.targets) == 1
+            and _name(update.targets[0], best) and _name(update.value, item)):
+        return None
+    if isinstance(test.ops[0], ast.Gt):
+        return "max_ints"
+    if isinstance(test.ops[0], ast.Lt):
+        return "min_ints"
+    return None
+
+
 def recognize(fn):
     """Return a kernel ID for a structurally identical supported function."""
     args = fn.args
@@ -275,6 +304,9 @@ def recognize(fn):
         return None
     names = [arg.arg for arg in args.args]
     body = _body(fn)
+    extremum = _recognize_seeded_extremum(body, names)
+    if extremum is not None:
+        return extremum
     if _recognize_dot_product(body, names):
         return "dot_ints"
     if _recognize_float_sum(body, names):
@@ -400,7 +432,7 @@ def _valid_record_field(value):
 def _valid_kernel_arguments(args):
     if not args or not isinstance(args[0], ast.Constant) or type(args[0].value) is not str:
         return False
-    if args[0].value in {"sum_lengths", "sum_ints", "contains_any", "count_byte", "sum_floats", "dot_ints"}:
+    if args[0].value in {"sum_lengths", "sum_ints", "contains_any", "count_byte", "sum_floats", "dot_ints", "max_ints", "min_ints"}:
         return len(args) == 1
     if args[0].value in {"sum_integer_expression", "map_integer_expression", "filter_integer_expression"}:
         if len(args) != 2 or not isinstance(args[1], ast.Tuple):
